@@ -64,6 +64,7 @@ static const char *TAG = "farm";
 #define JOY_KNOB        56
 #define JOY_RANGE       42                  // how far the knob moves from the centre
 #define JOY_DEAD        6                   // below this the stick is "centred"
+#define JOY_START       14                  // the thumb must move this far before a touch becomes the stick
 #define BTN_A_SIZE      80
 #define LIGHT_STEPS     16                  // night darkness levels
 #define SAVE_EVERY_S    30
@@ -1088,10 +1089,19 @@ static void joy_ring_at(int cx, int cy)
     lv_obj_set_pos(joy_base, ring_x - JOY_SIZE / 2, ring_y - JOY_SIZE / 2);
 }
 
+// Faint while resting (it sits over part of the field), clear while in use
+static void joy_look(bool active)
+{
+    lv_obj_set_style_bg_opa(joy_base, active ? LV_OPA_20 : LV_OPA_10, 0);
+    lv_obj_set_style_border_opa(joy_base, active ? LV_OPA_50 : LV_OPA_30, 0);
+    lv_obj_set_style_bg_opa(joy_knob, active ? LV_OPA_60 : LV_OPA_30, 0);
+}
+
 static void joy_ring_home(void)
 {
     joy_ring_at(JOY_SIZE / 2 + 8, MAP_H - JOY_SIZE / 2 - 8);
     lv_obj_center(joy_knob);
+    joy_look(false);
 }
 
 static void tap_tile(int tx, int ty);
@@ -1131,10 +1141,11 @@ static void joy_event(lv_event_t *e)
     int kx = x - joy_cx, ky = y - joy_cy;
     float len = sqrtf((float)(kx * kx + ky * ky));
     if (!joy_active) {
-        if (len < JOY_DEAD) {
+        if (len < JOY_START) {      // a resting thumb drifts a few px: still a tap
             return;
         }
         joy_active = true;
+        joy_look(true);
         joy_turn_us = esp_timer_get_time() + 90000;
     }
     if (len > JOY_RANGE) {
@@ -1360,6 +1371,9 @@ static void do_action(void)
 
 static void tap_tile(int tx, int ty)
 {
+    if (ty == 0 && act_for(map_at(tx, ty)) == ACT_NONE) {
+        ty = 1;         // the top row cannot be walked on: go to the tile below it
+    }
     if (path_pos < path_len) {
         // already walking: change of plan, continue from the nearest tile
         pl_tx = (pl_x + TILE / 2) / TILE;
