@@ -1,13 +1,14 @@
 """Draw the pixel art of the farm game (Tani Santuy) and write it as C arrays.
 
-Usage: python make_farm_art.py   (needs Pillow only for the preview picture)
+Usage: python make_farm_art.py   (needs Pillow: it reads the Kenney tile sheets)
 Writes main/apps/games/farm/farm_art.c/.h and tools/farm_art_preview.png.
 
 Two kinds of pictures:
   pix  16x16 (or bigger) RGB565 at 1x, transparent pixels = FARM_KEY (magenta). The game copies
        them 2x enlarged into its background canvas (ground, buildings, crops).
   img  LVGL images, ARGB8888, already 2x enlarged (player, icons). Shown as lv_image objects.
-Everything is original art drawn here with code.
+Ground, trees, fences and buildings use Kenney's CC0 tile packs (tools/assets/kenney); the
+farmer, crops, icons and a few small things are drawn here with code in the same style.
 """
 import os
 import random
@@ -532,19 +533,368 @@ def app_icon():
     return outline(c, (40, 70, 30))
 
 
+# ---------------------------------------------------------------- Kenney tiles (CC0, tools/assets/kenney)
+#
+# Ground, trees, fences and buildings come from Kenney's Tiny Town, Tiny Battle and Tiny Dungeon
+# packs (public domain, see the License files next to the sheets). Buildings are put together
+# here from their 16x16 pieces; shop awnings, signs and a few small things are drawn on top in
+# the same style (dark outline OUTL).
+
+KENNEY = os.path.join(ROOT, "tools", "assets", "kenney")
+OUTL = (63, 38, 49)
+GLASS_T, GLASS_B = (200, 236, 255), (160, 208, 248)      # window glass: the game lights it at night
+_sheets = {}
+
+
+def kt(sheet, i):
+    """One 16x16 tile of a Kenney sheet as a canvas (alpha < 128 = transparent)."""
+    if sheet not in _sheets:
+        from PIL import Image
+        _sheets[sheet] = Image.open(os.path.join(KENNEY, sheet + ".png")).convert("RGBA")
+    im = _sheets[sheet]
+    n = im.width // 16
+    c = new()
+    for y in range(16):
+        for x in range(16):
+            r, g, b, a = im.getpixel((i % n * 16 + x, i // n * 16 + y))
+            if a >= 128:
+                c[y][x] = (r, g, b)
+    return c
+
+
+def town(i):
+    return kt("tiny_town", i)
+
+
+def battle(i):
+    return kt("tiny_battle", i)
+
+
+def dungeon(i):
+    return kt("tiny_dungeon", i)
+
+
+def paste(dst, src, ox, oy):
+    for y, row in enumerate(src):
+        for x, col in enumerate(row):
+            if col is not None:
+                p(dst, ox + x, oy + y, col)
+    return dst
+
+
+def build(rows, sheet=town):
+    """Put tiles together: rows of tile numbers (None = empty)."""
+    c = new(len(rows[0]) * 16, len(rows) * 16)
+    for ty, row in enumerate(rows):
+        for tx, i in enumerate(row):
+            if i is not None:
+                paste(c, sheet(i), tx * 16, ty * 16)
+    return c
+
+
+def recolor(c, mapping):
+    return [[mapping.get(col, col) if col is not None else None for col in row] for row in c]
+
+
+def fill_holes(c, col):
+    """Transparent pixels that cannot be reached from the border (a doorway) get a colour."""
+    w, h = size(c)
+    seen = [[False] * w for _ in range(h)]
+    todo = [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]
+    while todo:
+        x, y = todo.pop()
+        if 0 <= x < w and 0 <= y < h and not seen[y][x] and c[y][x] is None:
+            seen[y][x] = True
+            todo += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    for y in range(h):
+        for x in range(w):
+            if c[y][x] is None and not seen[y][x]:
+                c[y][x] = col
+    return c
+
+
+WINDOWS = {84, 88}      # Tiny Town window tiles
+
+
+def building(rows, extra=None):
+    """A building from Tiny Town pieces. Returns (canvas, window centres at 1x)."""
+    c = build(rows)
+    wins = []
+    wall = len(rows) - 1
+    for tx, i in enumerate(rows[wall]):
+        if i in WINDOWS:                    # light blue glass that the game lights up at night
+            ox, oy = tx * 16, wall * 16
+            for y in range(5, 11):
+                for x in range(5, 11):
+                    if c[oy + y][ox + x] not in (OUTL, (118, 59, 54), (189, 108, 74)):
+                        c[oy + y][ox + x] = GLASS_T if y < 8 else GLASS_B
+            wins.append((ox + 8, oy + 8))
+    w, h = size(c)
+    for y in range(wall * 16, h):           # the outer wall columns get the dark outline
+        for x in (0, w - 1):
+            if c[y][x] is not None:
+                c[y][x] = OUTL
+    fill_holes(c, (40, 26, 30))
+    if extra:
+        extra(c)
+    return c, wins
+
+
+def awning(c, y, col_a, col_b):
+    """Striped shop awning across the whole front at row y."""
+    w, _ = size(c)
+    layer = new(w, 8)
+    for x in range(1, w - 1):
+        col = col_a if (x // 4) % 2 == 0 else col_b
+        rect(layer, x, 1, 1, 4, col)
+        if x % 4 in (1, 2):
+            p(layer, x, 5, col)
+    paste(c, outline(layer, OUTL), 0, y - 1)
+
+
+def sign(c, cx, cy, icon):
+    """Small hanging board with a picture, centred at (cx, cy)."""
+    layer = new(16, 12)
+    rect(layer, 2, 2, 12, 9, (250, 236, 200)), rect(layer, 2, 10, 12, 1, (220, 190, 140))
+    icon(layer, 8, 6)
+    paste(c, outline(layer, OUTL), cx - 8, cy - 6)
+
+
+def sign_tools(c, x, y):        # pickaxe
+    for i in range(6):
+        p(c, x - 3 + i, y + 3 - i, (150, 96, 60))
+    rect(c, x - 2, y - 3, 5, 1, (110, 120, 140)), p(c, x - 3, y - 2, (110, 120, 140)), p(c, x + 3, y - 2, (110, 120, 140))
+
+
+def sign_cross(c, x, y):        # pharmacy
+    rect(c, x - 1, y - 3, 2, 7, (46, 160, 90)), rect(c, x - 4, y - 1, 8, 2, (46, 160, 90))
+
+
+def sign_bowl(c, x, y):         # warung
+    rect(c, x - 4, y, 8, 2, (196, 75, 53)), rect(c, x - 3, y + 2, 6, 1, (150, 50, 40))
+    rect(c, x - 4, y - 1, 8, 1, (253, 230, 170))
+    for sx in (x - 2, x + 1):
+        p(c, sx, y - 3, (150, 155, 180)), p(c, sx + 1, y - 4, (150, 155, 180))
+
+
+def sign_sprout(c, x, y):       # farm shop
+    rect(c, x, y - 1, 1, 4, (71, 159, 74))
+    rect(c, x - 3, y - 2, 3, 2, (132, 198, 105)), rect(c, x + 1, y - 3, 3, 2, (132, 198, 105))
+    rect(c, x - 4, y + 3, 9, 1, (150, 96, 60))
+
+
+def sign_saw(c, x, y):          # carpenter
+    rect(c, x - 4, y - 1, 7, 3, (192, 203, 220))
+    for i in range(x - 4, x + 3, 2):
+        p(c, i, y + 2, (139, 155, 180))
+    rect(c, x + 3, y - 2, 2, 4, (150, 96, 60))
+
+
+def sign_hall(c, x, y):         # village hall: red and white flag
+    rect(c, x - 4, y - 3, 1, 7, (110, 70, 50))
+    rect(c, x - 3, y - 3, 7, 2, (220, 40, 40)), rect(c, x - 3, y - 1, 7, 2, (255, 255, 255))
+
+
+def sign_school(c, x, y):       # book
+    rect(c, x - 4, y - 2, 4, 5, (90, 120, 200)), rect(c, x, y - 2, 4, 5, (70, 100, 180))
+    rect(c, x - 3, y - 1, 2, 1, (250, 250, 250)), rect(c, x + 1, y - 1, 2, 1, (250, 250, 250))
+
+
+def sign_fish(c, x, y):
+    ellipse(c, x - 0.5, y, 3.2, 1.8, (90, 150, 210)), rect(c, x + 3, y - 2, 1, 5, (90, 150, 210))
+    p(c, x - 2, y - 1, OUTL)
+
+
+def sale_board(c, x, y):
+    """'For sale' board with a red stripe on a little post."""
+    layer = new(12, 14)
+    rect(layer, 5, 7, 2, 7, (150, 96, 60))
+    rect(layer, 1, 1, 10, 7, (250, 244, 232)), rect(layer, 2, 3, 8, 1, (210, 50, 40)), rect(layer, 2, 5, 6, 1, (210, 50, 40))
+    paste(c, outline(layer, OUTL), x, y)
+
+
+SHOPS = [   # name, roof rows, awning colours, sign picture
+    ("SHOP_TOOLS", [[48, 49, 50], [60, 61, 62], [88, 89, 88]], ((90, 120, 200), (230, 236, 244)), sign_tools),
+    ("SHOP_PHARMACY", [[52, 53, 54], [64, 65, 66], [88, 90, 88]], ((60, 170, 110), (240, 250, 244)), sign_cross),
+    ("SHOP_WARUNG", [[52, 55, 54], [64, 65, 66], [84, 85, 84]], ((236, 140, 40), (253, 220, 120)), sign_bowl),
+    ("SHOP_TANI", [[48, 51, 50], [60, 61, 62], [84, 86, 84]], ((71, 159, 74), (236, 244, 220)), sign_sprout),
+    ("SHOP_CARPENTER", [[52, 53, 54], [64, 65, 66], [84, 87, 84]], ((150, 100, 60), (234, 200, 150)), sign_saw),
+]
+
+
+def shop(rows, cols, icon):
+    def extra(c):
+        awning(c, 33, *cols)
+        sign(c, 24, 22, icon)
+    return building(rows, extra)
+
+
+def flag_pole():
+    """16x32: flag pole with the red and white flag (school yard, village hall)."""
+    c = new(16, 32)
+    rect(c, 3, 2, 1, 28, (139, 155, 180))
+    rect(c, 4, 3, 9, 3, (220, 40, 40)), rect(c, 4, 6, 9, 3, (250, 250, 250))
+    rect(c, 1, 29, 5, 2, (139, 155, 180))
+    return outline(c, OUTL)
+
+
+def shrine():
+    """48x32 petilasan: a stone stele on a platform with offerings, two little lamps."""
+    c = new(48, 32)
+    paste(c, dungeon(65), 16, 2)                                        # stele
+    rect(c, 6, 18, 36, 10, (139, 155, 180)), rect(c, 6, 18, 36, 2, (192, 203, 220))
+    rect(c, 6, 26, 36, 2, (90, 105, 136))
+    for x in range(10, 40, 8):
+        rect(c, x, 21, 1, 5, (90, 105, 136))
+    for x, col in ((19, (255, 110, 140)), (24, (253, 190, 83)), (29, (255, 255, 255))):
+        p(c, x, 17, col), p(c, x + 1, 17, col), p(c, x, 16, (71, 159, 74))
+    for lx in (8, 37):                                                  # stone lamps
+        rect(c, lx, 10, 4, 8, (139, 155, 180)), rect(c, lx - 1, 9, 6, 2, (90, 105, 136))
+        rect(c, lx + 1, 12, 2, 2, (253, 190, 83))
+    return outline(c, OUTL)
+
+
+def cave():
+    """32x32 mine entrance in a rock face, with wooden props and rails."""
+    c = new(32, 32)
+    ellipse(c, 16, 18, 15.5, 14, (139, 155, 180))
+    ellipse(c, 11, 11, 7, 5, (192, 203, 220))
+    ellipse(c, 23, 9, 4, 3, (192, 203, 220))
+    ellipse(c, 16, 24, 9, 9, (40, 26, 30))
+    rect(c, 7, 22, 18, 10, (40, 26, 30))
+    rect(c, 6, 16, 3, 16, (118, 59, 54)), rect(c, 23, 16, 3, 16, (118, 59, 54)), rect(c, 5, 15, 22, 3, (189, 108, 74))
+    rect(c, 13, 26, 1, 6, (139, 155, 180)), rect(c, 18, 26, 1, 6, (139, 155, 180))
+    for y in range(27, 32, 2):
+        rect(c, 12, y, 8, 1, (118, 59, 54))
+    return outline(c, OUTL)
+
+
+def bridge():
+    """Wooden planks over water (river crossing, north-south)."""
+    c = battle(37)
+    rect(c, 2, 0, 12, 16, (234, 165, 108))
+    for y in range(0, 16, 4):
+        rect(c, 2, y + 3, 12, 1, (189, 108, 74))
+    for x in (1, 14):
+        rect(c, x, 0, 1, 16, OUTL)
+    rect(c, 0, 0, 1, 16, (118, 59, 54)), rect(c, 15, 0, 1, 16, (118, 59, 54))
+    return c
+
+
+def ore():
+    c = outline_kenney_rock()
+    for x, y, col in ((6, 9, (253, 190, 83)), (9, 11, (253, 190, 83)), (8, 8, (110, 230, 220)),
+                      (5, 11, (110, 230, 220)), (10, 9, (255, 240, 170))):
+        p(c, x, y, col)
+    return c
+
+
+def outline_kenney_rock():
+    c = new()
+    ellipse(c, 8, 10, 6, 4.5, (139, 155, 180))
+    ellipse(c, 7, 8.5, 3.5, 2.2, (192, 203, 220))
+    p(c, 11, 12, (90, 105, 136)), p(c, 10, 13, (90, 105, 136))
+    return outline(c, OUTL)
+
+
+def hay_bale():
+    c = new()
+    rect(c, 2, 6, 12, 8, (253, 205, 100)), rect(c, 2, 6, 12, 2, (255, 230, 150))
+    for x in (5, 10):
+        rect(c, x, 6, 1, 8, (205, 140, 50))
+    for x, y in ((3, 10), (7, 9), (12, 11), (8, 12)):
+        p(c, x, y, (225, 165, 70))
+    return outline(c, OUTL)
+
+
+def kenney_style(c):
+    """Old hand-drawn things: outline them in the Kenney ink colour."""
+    w, h = size(c)
+    out = [row[:] for row in c]
+    for y in range(h):
+        for x in range(w):
+            if c[y][x] is None:
+                continue
+            if c[y][x] in ((70, 40, 30), (44, 34, 30), (40, 40, 56), (30, 74, 34), (70, 70, 80)):
+                out[y][x] = OUTL
+    return out
+
+
+# Autotile sets: 13 tiles in the order TL T TR L C R BL B BR, then the inner corners (grass in one
+# corner) TL TR BL BR. The game builds each tile from four quarters picked by the neighbours.
+PATH_SET = [12, 13, 14, 24, 25, 26, 36, 37, 38, 39, 40, 42, 41]
+WATER_SET = [18, 19, 20, 36, 37, 38, 54, 55, 56, 90, 91, 93, 92]
+FOREST_SET = [6, 7, 8, 18, 19, 20, 30, 31, 32]
+FENCE = {   # name: Tiny Town tile
+    "H": 81, "HL": 80, "HR": 82, "V": 59, "VT": 47, "VB": 71, "TL": 44, "TR": 46, "BL": 68, "BR": 70, "POST": 58,
+}
+SAND_OF_DIRT = {(234, 165, 108): (240, 222, 160), (189, 108, 74): (214, 190, 130), (118, 59, 54): (190, 160, 100)}
+SAND_OF_GRASS = {(132, 198, 105): (240, 222, 160), (101, 165, 86): (214, 190, 130), (139, 216, 125): (250, 236, 186),
+                 (71, 159, 74): (214, 190, 130)}
+
+
+def kenney_pix():
+    out = [("GRASS0", town(0)), ("GRASS1", town(1)), ("FLOWERS", town(2)), ("COBBLE", town(43))]
+    out += [(f"PATH_{i}", town(t)) for i, t in enumerate(PATH_SET)]
+    out += [(f"SAND_{i}", recolor(town(t), SAND_OF_DIRT)) for i, t in enumerate(PATH_SET)]
+    out += [(f"WATER_{i}", battle(t)) for i, t in enumerate(WATER_SET)]
+    out += [(f"SEA_{i}", recolor(battle(t), SAND_OF_GRASS)) for i, t in enumerate(WATER_SET)]
+    out += [(f"FOREST_{i}", town(t)) for i, t in enumerate(FOREST_SET)]
+    out += [(f"FENCE_{n}", town(t)) for n, t in FENCE.items()]
+    out += [("TREE_ROUND", town(16)), ("TREE_TALL", town(28)), ("TREE_PINE", town(4)), ("BUSH", town(5)),
+            ("TREE_AUTUMN", town(15)), ("MUSHROOM", town(29)), ("WELL", town(104)), ("HIVE", town(94)),
+            ("SIGNPOST", town(83)), ("LOG", town(106)), ("CART", town(57)), ("HAY", hay_bale()),
+            ("CHEST", dungeon(89)), ("BARREL", dungeon(82)), ("BRIDGE", bridge()),
+            ("ROCK", outline_kenney_rock()), ("ORE", ore()), ("FLAG", flag_pole()),
+            ("SHRINE", shrine()), ("CAVE", cave())]
+    return out
+
+
+def kenney_buildings():
+    """(name, canvas, windows): buildings of Desa Polos."""
+    b = [("HOUSE",) + building([[52, 53, 54], [64, 67, 66], [84, 85, 84]]),
+         ("HOUSE_RANCH",) + building([[52, 53, 54], [64, 67, 66], [88, 89, 88]]),
+         ("HOUSE_SALE",) + building([[48, 49, 50], [60, 63, 62], [88, 89, 88]], lambda c: sale_board(c, 34, 30)),
+         ("HOUSE_SALE2",) + building([[52, 55, 54], [64, 65, 66], [84, 86, 84]], lambda c: sale_board(c, 34, 30)),
+         ("HUT",) + building([[48, 50], [60, 62], [84, 87]], lambda c: sign(c, 16, 22, sign_fish)),
+         ("COOP",) + building([[52, 54], [64, 66], [72, 74]]),
+         ("BARN",) + building([[52, 53, 53, 54], [64, 65, 67, 66], [72, 74, 73, 75]]),
+         ("HALL",) + building([[48, 49, 51, 49, 50], [60, 61, 63, 61, 62], [88, 76, 90, 77, 88]],
+                              lambda c: sign(c, 40, 22, sign_hall)),
+         ("SCHOOL",) + building([[52, 53, 53, 54], [64, 65, 65, 66], [88, 89, 77, 88]],
+                                lambda c: (awning(c, 33, (220, 40, 40), (250, 250, 250)), sign(c, 32, 22, sign_school)))]
+    b += [(n,) + shop(rows, cols, icon) for n, rows, cols, icon in SHOPS]
+    return b
+
+
 # ---------------------------------------------------------------- output
 
+def bag_icon():
+    """16x16 cloth bag with a strap: opens the tools."""
+    c = new()
+    rect(c, 3, 6, 10, 8, (189, 108, 74)), rect(c, 2, 8, 12, 5, (189, 108, 74))
+    rect(c, 3, 13, 10, 1, (118, 59, 54)), rect(c, 4, 7, 2, 4, (234, 165, 108))
+    rect(c, 5, 4, 6, 2, (118, 59, 54)), rect(c, 6, 1, 4, 1, (118, 59, 54))
+    p(c, 5, 2, (118, 59, 54)), p(c, 10, 2, (118, 59, 54)), p(c, 5, 3, (118, 59, 54)), p(c, 10, 3, (118, 59, 54))
+    rect(c, 7, 9, 2, 2, (253, 190, 83))
+    return outline(c, OUTL)
+
+
+def crop_style(c):
+    return outline(c, OUTL)
+
+
+BUILDINGS = kenney_buildings()
 PIX = [
-    ("GRASS0", grass(1)), ("GRASS1", grass(2)), ("GRASS2", grass(3)), ("PATH", path()),
     ("FIELD", field()), ("TILLED", tilled(TILL, TILL_D, TILL_L)), ("TILLED_WET", tilled(WET, WET_D, WET_L)),
-    ("WATER0", water(5)), ("WATER1", water(6)),
-    ("TREE", tree()), ("HOUSE", house()), ("STALL", stall()), ("BIN", shipping_bin()),
-    ("MAILBOX", mailbox(False)), ("MAILBOX_FLAG", mailbox(True)), ("ROCK", rock()),
-    ("FLOWERS0", flowers(21)), ("FLOWERS1", flowers(22)),
+    ("STALL", kenney_style(stall())), ("BIN", kenney_style(shipping_bin())),
+    ("MAILBOX", kenney_style(mailbox(False))), ("MAILBOX_FLAG", kenney_style(mailbox(True))),
     ("SEEDS", seeds()), ("SPROUT", sprout()),
-    ("CHILI2", chili(2)), ("CHILI3", chili(3)), ("CORN2", corn(2)), ("CORN3", corn(3)),
-    ("TOMATO2", tomato(2)), ("TOMATO3", tomato(3)), ("MELON2", melon(2)), ("MELON3", melon(3)),
-]
+    ("CHILI2", crop_style(chili(2))), ("CHILI3", crop_style(chili(3))), ("CORN2", crop_style(corn(2))),
+    ("CORN3", crop_style(corn(3))), ("TOMATO2", crop_style(tomato(2))), ("TOMATO3", crop_style(tomato(3))),
+    ("MELON2", crop_style(melon(2))), ("MELON3", crop_style(melon(3))),
+] + kenney_pix() + [(n, c) for n, c, _ in BUILDINGS]
+PIX_WINDOWS = {n: w for n, _, w in BUILDINGS}
 
 IMG = [
     ("PLAYER_DOWN0", player(FRONT, LEGS_A)), ("PLAYER_DOWN1", player(FRONT, LEGS_B)),
@@ -555,8 +905,9 @@ IMG = [
     ("BASKET", icon_basket()), ("SHOP", icon_shop()), ("COIN", icon_coin()), ("MAIL", icon_mail()),
     ("CHILI", produce("chili")), ("CORN", produce("corn")), ("TOMATO", produce("tomato")), ("MELON", produce("melon")),
     ("SEED_CHILI", seed_bag("chili")), ("SEED_CORN", seed_bag("corn")), ("SEED_TOMATO", seed_bag("tomato")),
-    ("SEED_MELON", seed_bag("melon")),
+    ("SEED_MELON", seed_bag("melon")), ("BAG", bag_icon()), ("HAND", battle(196)),
 ]
+IMG = [(n, kenney_style(c)) for n, c in IMG]
 APP_ICON_SCALE = 3
 
 
@@ -570,7 +921,9 @@ def write_c():
     h = ["/*", " * Farm game pixel art, generated by tools/make_farm_art.py - do not edit.", " */",
          "#pragma once", "", "#include <stdint.h>", '#include "lvgl.h"', "",
          f"#define FARM_KEY 0x{KEY:04X}      // transparent pixel in farm_pix", "",
-         "typedef struct {", "    uint8_t w;", "    uint8_t h;", "    const uint16_t *px;    // RGB565, w*h", "} farm_pix_t;",
+         "typedef struct {", "    uint8_t w;", "    uint8_t h;", "    const uint16_t *px;    // RGB565, w*h",
+         "    int8_t win[4];         // buildings: centres of up to two windows (x, y at 1x), -1 = none",
+         "} farm_pix_t;",
          "", "typedef enum {"]
     h += [f"    FARM_PIX_{n}," for n, _ in PIX] + ["    FARM_PIX_COUNT,", "} farm_pix_id_t;", "", "typedef enum {"]
     h += [f"    FARM_IMG_{n}," for n, _ in IMG] + ["    FARM_IMG_APP_ICON,", "    FARM_IMG_COUNT,", "} farm_img_id_t;", "",
@@ -589,7 +942,8 @@ def write_c():
     c.append("const farm_pix_t farm_pix[FARM_PIX_COUNT] = {")
     for name, pic in PIX:
         w, hh = size(pic)
-        c.append(f"    [FARM_PIX_{name}] = {{ {w}, {hh}, pix_{name.lower()} }},")
+        wins = (list(sum(PIX_WINDOWS.get(name, []), ())) + [-1] * 4)[:4]
+        c.append(f"    [FARM_PIX_{name}] = {{ {w}, {hh}, pix_{name.lower()}, {{ {', '.join(map(str, wins))} }} }},")
     c.append("};")
     c.append("")
     imgs = [(n, scale(pic, 2)) for n, pic in IMG] + [("APP_ICON", scale(app_icon(), APP_ICON_SCALE))]
