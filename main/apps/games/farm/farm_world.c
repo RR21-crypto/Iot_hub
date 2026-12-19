@@ -104,11 +104,14 @@ static const area_thing_t tani_things[] = {
 
 /* ---- people and animals (P = person, A = animal) */
 
-#define P(look, x, y, r, name, lines) { NPC_PERSON, FARM_LOOK_##look, x, y, r, 0, 0, name, lines }
-#define V(look, x, y, r, pic, name, lines) { NPC_PERSON, FARM_LOOK_##look, x, y, r, 0, FARM_PIX_PORTRAIT_##pic, name, lines }
+#define P(look, x, y, r, name, lines) { NPC_PERSON, FARM_LOOK_##look, x, y, r, 0, 0, 0, name, lines }
+#define PG(look, x, y, r, game, name, lines) { NPC_PERSON, FARM_LOOK_##look, x, y, r, 0, game, 0, name, lines }
+#define V(look, x, y, r, pic, name, lines) { NPC_PERSON, FARM_LOOK_##look, x, y, r, 0, 0, FARM_PIX_PORTRAIT_##pic, name, lines }
+#define VG(look, x, y, r, pic, game, name, lines) \
+    { NPC_PERSON, FARM_LOOK_##look, x, y, r, 0, game, FARM_PIX_PORTRAIT_##pic, name, lines }
 #define SK(look, x, y, shop, pic, name, lines) \
-    { NPC_PERSON, FARM_LOOK_##look, x, y, 0, FARM_SHOP_##shop, FARM_PIX_PORTRAIT_##pic, name, lines }
-#define A(kind, x, y, r) { NPC_ANIMAL, FARM_ANIMAL_##kind, x, y, r, 0, 0, NULL, NULL }
+    { NPC_PERSON, FARM_LOOK_##look, x, y, 0, FARM_SHOP_##shop, 0, FARM_PIX_PORTRAIT_##pic, name, lines }
+#define A(kind, x, y, r) { NPC_ANIMAL, FARM_ANIMAL_##kind, x, y, r, 0, 0, 0, NULL, NULL }
 
 static const area_npc_t farm_npcs[] = {
     A(CAT, 6, 2, 3),
@@ -118,8 +121,8 @@ static const area_npc_t farm_npcs[] = {
 };
 
 static const area_npc_t lane_npcs[] = {
-    P(BALD, 7, 4, 4, "Pak RT Darto", "Welcome to Desa Polos, neighbour!|These houses are for sale. Save up and one is yours.|"
-      "The town is just to the east. Mind the cars."),
+    PG(BALD, 7, 4, 4, 5, "Pak RT Darto", "Welcome to Desa Polos, neighbour!|These houses are for sale. Save up and one is yours.|"
+       "I play catur every evening. Nobody in this lane can beat me!"),
 };
 
 static const area_npc_t town_npcs[] = {
@@ -131,12 +134,12 @@ static const area_npc_t town_npcs[] = {
 };
 
 static const area_npc_t alun_npcs[] = {
-    V(SARI, 5, 11, 4, SARI, "Sari", "I love this square. The beringin trees give the best shade.|The beach is further east. Have you been?|"
+    VG(SARI, 5, 11, 4, SARI, 2, "Sari", "I love this square. The beringin trees give the best shade.|The beach is further east. Have you been?|"
       "You smell like fresh soil. ...That's a compliment!"),
-    V(NISA, 9, 11, 4, NISA, "Nisa", "I teach at the school next to the balai desa.|The children want to visit your farm!|"
+    VG(NISA, 9, 11, 4, NISA, 4, "Nisa", "I teach at the school next to the balai desa.|The children want to visit your farm!|"
       "Have you eaten? Bu Sri's soto is the best in town."),
-    P(BOY, 7, 12, 5, "Rizky", "Tag! You're it!|My mum buys vegetables at the market stall."),
-    P(DARK, 3, 6, 5, "Mas Eko", "Bakso, bakso! ...oh, my cart is still at home.|The beringin trees here are older than the village."),
+    PG(BOY, 7, 12, 5, 1, "Rizky", "Tag! You're it!|I'm the tic-tac-toe king of the alun-alun!"),
+    PG(DARK, 3, 6, 5, 6, "Mas Eko", "Bakso, bakso! ...oh, my cart is still at home.|Slow day. Fancy a game of catur?"),
 };
 
 static const area_npc_t beach_npcs[] = {
@@ -146,7 +149,7 @@ static const area_npc_t beach_npcs[] = {
 static const area_npc_t hall_npcs[] = {
     P(BALD, 2, 5, 2, "Pak Kades", "I'm the village head. Desa Polos is small, but it's home.|Help the villagers and they'll help you."),
     P(LADY, 12, 5, 0, "Bu Guru Ani", "Shh, class is on. ...Just kidding, it's a holiday."),
-    P(BOY, 7, 9, 4, "Bimo", "Bu Guru says farmers feed the whole country!"),
+    PG(BOY, 7, 9, 4, 3, "Bimo", "Bu Guru says farmers feed the whole country!|I brought my ular tangga board to school!"),
 };
 
 static const area_npc_t river_npcs[] = {
@@ -165,7 +168,7 @@ static const area_npc_t ranch_npcs[] = {
 };
 
 static const area_npc_t mine_npcs[] = {
-    P(WIZARD, 9, 8, 0, "Mbah Wiryo", "This place is old, child. Older than the village.|Treat the hill with respect and it will share its stones."),
+    PG(WIZARD, 9, 8, 0, 7, "Mbah Wiryo", "This place is old, child. Older than the village.|Treat the hill with respect and it will share its stones."),
 };
 
 static const area_npc_t in_mini_npcs[] = {
@@ -194,7 +197,9 @@ static const area_npc_t in_tani_npcs[] = {
 };
 
 #undef P
+#undef PG
 #undef V
+#undef VG
 #undef SK
 #undef A
 

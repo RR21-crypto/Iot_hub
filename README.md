@@ -21,7 +21,10 @@ and a state machine are separated so new features can be added without touching 
     river, ranch, mine), with villagers who walk around and talk, animals and cars. Five shops
     can be entered (minimarket, hardware store, pharmacy, warung, farm shop): the shopkeeper talks
     with a big visual-novel style portrait, then sells seeds, tools, meals, jamu or snacks.
-    Digging and watering cost stamina; food and jamu give it back. Fast time
+    Digging and watering cost stamina; food and jamu give it back. Some villagers challenge you
+    to a mini game against a simple bot: tic-tac-toe, ular tangga (snakes and ladders) or catur
+    (chess with all the rules and an alpha-beta bot); the first win of the day against each of
+    them pays coins. Fast time
     (1 day = 4 minutes) or real time, day/night lighting with lit windows, rain that follows the
     real weather, floating joystick + A button or tap-to-walk. The A button picks the right tool
     by itself (dig, plant, water, pick); the other tools are in a bag button. Progress saved in NVS

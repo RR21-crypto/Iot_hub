@@ -43,6 +43,7 @@
 #include "ui/ui_common.h"
 #include "farm_art.h"
 #include "farm_logic.h"
+#include "farm_minigame.h"
 #include "farm_world.h"
 #include "farm_game.h"
 
@@ -193,12 +194,14 @@ static uint8_t *vn_px;                      // big portrait, ARGB8888, already e
 static lv_image_dsc_t vn_dsc;
 static lv_obj_t *dlg_pic;                   // big portrait over the dialog box
 static uint8_t dlg_shop;                    // the dialog is a shopkeeper's: its shop opens next
+static uint8_t dlg_game;                    // the villager offers this mini game next (opponent id)
 
 static void actors_load(void);
 static void actors_mark_drawn(void);
 static void hud_refresh(void);
 static void panel_close(void);
 static void open_shop(int shop);
+static void open_offer(int game);
 static void open_food(void);
 static void area_enter(int to, int tx, int ty, int dir);
 static void open_settings(void);
@@ -2191,6 +2194,7 @@ static void dialog_close(void)
         dlg_pic = NULL;
     }
     dlg_shop = 0;
+    dlg_game = 0;
     if (btn_bag) {
         set_hidden(btn_bag, false);
         set_hidden(btn_a, !joystick_on);
@@ -2204,10 +2208,12 @@ static void dialog_close(void)
 // Tap on the dialog (or A): a shopkeeper's dialog goes on to the shop, others just close
 static void dialog_next(void)
 {
-    int shop = dlg_shop;
+    int shop = dlg_shop, game = dlg_game;
     dialog_close();
     if (shop) {
         open_shop(shop);
+    } else if (game) {
+        open_offer(game);
     }
 }
 
@@ -2269,12 +2275,10 @@ static void nth_line(const char *lines, int k, char *out, size_t size)
     out[len] = 0;
 }
 
-static void dialog_open(actor_t *a)
+// Small portrait: the front picture of a look, 16x16 ARGB8888 (shown enlarged without smoothing)
+static void small_portrait(int look)
 {
-    dialog_close();
-    bool vn = a->def->portrait && vn_portrait((farm_pix_id_t)a->def->portrait);
-    // portrait: the front picture, 16x16 ARGB8888 shown 5x without smoothing
-    const farm_pix_t *p = &farm_pix[farm_looks[a->def->look].first];
+    const farm_pix_t *p = &farm_pix[farm_looks[look].first];
     for (int i = 0; i < 16 * 16; i++) {
         uint16_t v = i < p->w * p->h ? p->px[i] : FARM_KEY;
         uint8_t *d = portrait_px + i * 4;
@@ -2289,6 +2293,13 @@ static void dialog_open(actor_t *a)
     }
     portrait_dsc = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
         .w = 16, .h = 16, .stride = 16 * 4 }, .data_size = sizeof(portrait_px), .data = portrait_px };
+}
+
+static void dialog_open(actor_t *a)
+{
+    dialog_close();
+    bool vn = a->def->portrait && vn_portrait((farm_pix_id_t)a->def->portrait);
+    small_portrait(a->def->look);
 
     set_hidden(btn_bag, true);
     set_hidden(btn_a, true);
@@ -2338,8 +2349,9 @@ static void dialog_open(actor_t *a)
     lv_label_set_long_mode(text, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text(text, line);
     lv_obj_set_pos(text, text_x, 36);
-    if (a->def->shop) {     // shopkeepers: a hint that the shop comes next
+    if (a->def->shop || a->def->game) {     // shopkeepers and players: a hint that more comes next
         dlg_shop = a->def->shop;
+        dlg_game = a->def->game;
         lv_obj_t *more = lv_label_create(dlg);
         lv_label_set_text(more, LV_SYMBOL_RIGHT);
         lv_obj_set_style_text_color(more, lv_color_hex(COL_GOLD), 0);
@@ -2944,6 +2956,9 @@ static void panel_close(void)
 {
     tool_row_close();
     dialog_close();
+    if (farm_mg_active()) {
+        farm_mg_closing();
+    }
     if (panel) {
         lv_obj_delete_async(panel);
         panel = NULL;
@@ -3028,6 +3043,83 @@ static lv_obj_t *small_button(lv_obj_t *parent, const char *text, uint32_t color
     lv_label_set_text(l, text);
     lv_obj_center(l);
     return b;
+}
+
+/* ---- mini games with the villagers ---- */
+
+static int game_prize_day(int opp)
+{
+    return st.game_won[(opp - 1) * 2] | st.game_won[(opp - 1) * 2 + 1] << 8;
+}
+
+static int mg_finished(int opp, int result)
+{
+    const farm_mg_opp_t *o = farm_mg_opp(opp);
+    int day = farm_day(&st);
+    if (result <= 0 || !o || game_prize_day(opp) == day) {
+        return 0;
+    }
+    st.game_won[(opp - 1) * 2] = (uint8_t)day;
+    st.game_won[(opp - 1) * 2 + 1] = (uint8_t)(day >> 8);
+    st.coins += o->reward;
+    dirty = true;
+    hud_refresh();
+    return o->reward;
+}
+
+static void mg_leave(void)
+{
+    panel_close();
+}
+
+static const farm_mg_cb_t mg_cbs = { mg_finished, mg_leave };
+
+// The game screen takes the panel's place (so the farm pauses under it like under any panel)
+static void start_minigame(int game)
+{
+    panel_close();
+    panel = farm_mg_open(root, game, &farm_img[FARM_IMG_PLAYER_DOWN0], &portrait_dsc, &mg_cbs);
+    if (!panel) {
+        ui_toast_show("Not enough memory for the game");
+    }
+}
+
+static void play_clicked(lv_event_t *e)
+{
+    start_minigame((int)(uintptr_t)lv_event_get_user_data(e));
+}
+
+static void open_offer(int game)
+{
+    const farm_mg_opp_t *o = farm_mg_opp(game);
+    if (!o) {
+        return;
+    }
+    static const char *const asks[3] = { "A round of tic-tac-toe?", "Ular tangga? Winner reaches 100 first!",
+                                         "Catur? I'll go easy on you... maybe." };
+    lv_obj_t *c = panel_open(o->name, 196);
+    lv_obj_t *t = lv_label_create(c);
+    lv_obj_set_width(t, lv_pct(100));
+    lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_20, 0);
+    lv_label_set_text_fmt(t, "\"%s\"", asks[o->kind]);
+    lv_obj_t *p = lv_label_create(c);
+    lv_obj_set_style_text_color(p, lv_color_hex(COL_GOLD), 0);
+    if (game_prize_day(game) == farm_day(&st)) {
+        lv_label_set_text(p, "Already won today: just for fun.");
+    } else {
+        lv_label_set_text_fmt(p, "First win today: +%d coins", o->reward);
+    }
+    lv_obj_t *row = lv_obj_create(c);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), 44);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 12, 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *b = small_button(row, "Play!", 0x2E7D32, play_clicked, (uintptr_t)game);
+    lv_obj_set_flex_grow(b, 1);
+    b = small_button(row, "Not now", 0x4A3F5C, panel_close_clicked, 0);
+    lv_obj_set_flex_grow(b, 1);
 }
 
 /* ---- shop ---- */
@@ -3631,6 +3723,7 @@ static void selftest(void)
     t.stamina = 0;
     CHECK(farm_upgrade_save(&t, FARM_V1_SIZE_MIN) && t.version == FARM_SAVE_VERSION && t.stamina == FARM_STAMINA_MAX);
     CHECK(!farm_upgrade_save(&t, 10));
+    fails += farm_mg_selftest();
 #undef CHECK
     printf("selftest: %s (%d failed)\n", fails ? "FAILED" : "passed", fails);
 }
@@ -3725,6 +3818,29 @@ static void console_cmd(const char *args)
                 area_enter(AREA_IN_MINI + i, 7, 9, DIR_UP);
             }
         }
+    } else if (strcmp(sub, "mg") == 0) {      // start a mini game: mg OPPONENT (1..7)
+        int opp = atoi(rest), look = 0;
+        for (int i = 0; i < AREA_COUNT; i++) {
+            const area_t *ar = world_area(i);
+            for (int k = 0; k < ar->npc_count; k++) {
+                if (ar->npcs[k].game == opp) {
+                    look = ar->npcs[k].look;
+                }
+            }
+        }
+        small_portrait(look);
+        start_minigame(opp);
+        farm_mg_print();
+    } else if (strcmp(sub, "mgtap") == 0) {   // tap the mini game board: mgtap X Y (board pixels)
+        int x = 0, y = 0;
+        sscanf(rest, "%d %d", &x, &y);
+        farm_mg_tap(x, y);
+        farm_mg_print();
+    } else if (strcmp(sub, "mgpress") == 0) { // mgpress roll|again|leave
+        farm_mg_press(rest);
+        farm_mg_print();
+    } else if (strcmp(sub, "mgstate") == 0) {
+        farm_mg_print();
     } else if (strcmp(sub, "close") == 0) {   // close a panel or dialog
         panel_close();
     } else if (strcmp(sub, "rain") == 0) {
@@ -3772,7 +3888,8 @@ static void console_cmd(const char *args)
         light_refresh();
     } else if (strcmp(sub, "state") != 0) {
         printf("farm commands: state, skip MIN, coins N, stamina N, rain live|on|off, mode fast|real, hour H, "
-               "go left|right|up|down, tap COL ROW, shop mini|besi|apotek|warung|tani, close, joy X Y MS, a, npcs, fps MS, reset, selftest\n");
+               "go left|right|up|down, tap COL ROW, shop mini|besi|apotek|warung|tani, close, joy X Y MS, a, npcs, fps MS, reset, selftest, "
+               "mg OPP, mgtap X Y, mgpress roll|again|leave, mgstate\n");
     }
     int hh, mm;
     hour_now(&hh, &mm);
@@ -3978,6 +4095,8 @@ static void farm_destroy(void)
         time_step();
         save();
     }
+    farm_mg_closing();
+    farm_mg_release();
     // LVGL objects are deleted with their parent by the games menu / state machine
     root = NULL;
     dlg = NULL;

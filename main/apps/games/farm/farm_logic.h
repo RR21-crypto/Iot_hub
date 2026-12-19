@@ -135,7 +135,8 @@ typedef struct {
     // version 2
     uint8_t stamina;        // 0..FARM_STAMINA_MAX, full again every new day
     uint8_t food[FARM_FOOD_COUNT];      // carried food
-    uint8_t spare[40];      // room for later fields without another save version
+    uint8_t game_won[16];   // mini games: day of the last prize per opponent (16 bit, low byte first)
+    uint8_t spare[24];      // room for later fields without another save version
 } farm_state_t;
 
 // Offset where version 2 fields start (a version 1 save ends there, plus padding)

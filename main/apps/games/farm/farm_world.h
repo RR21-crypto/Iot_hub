@@ -51,6 +51,7 @@ typedef struct {
     uint8_t tx, ty;             // home tile
     uint8_t range;              // how far it wanders from home (tiles), 0 = stays
     uint8_t shop;               // shopkeeper of this farm_shop_t, 0 = none
+    uint8_t game;               // offers a mini game: opponent id (farm_minigame.h), 0 = none
     uint16_t portrait;          // farm_pix_id_t of a big dialog portrait, 0 = none (small sprite)
     const char *name;           // people only
     const char *lines;          // what they say, lines separated by '|'
