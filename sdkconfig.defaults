@@ -62,3 +62,8 @@ CONFIG_LV_PERF_MONITOR_ALIGN_BOTTOM_LEFT=y
 
 # Stop with a clear "stack overflow in task X" message instead of random crashes
 CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
+
+# Console on the USB cable (USB-Serial-JTAG) only: the board has no separate UART port.
+# Lets tools/board.py send commands (screenshots, taps) to main/services/dev_console.c.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y

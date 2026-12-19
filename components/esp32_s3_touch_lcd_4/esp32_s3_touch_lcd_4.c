@@ -384,6 +384,11 @@ esp_io_expander_handle_t bsp_io_expander_init(void)
 }
 
 
+esp_lcd_panel_handle_t bsp_display_get_panel(void)
+{
+    return panel_handle;
+}
+
 static lv_display_t *bsp_display_lcd_init()
 {
     esp_lcd_panel_io_handle_t io_handle = NULL;

@@ -115,7 +115,16 @@ static bool open_app(const app_msg_t *msg)
         return false;
     }
     lv_obj_t *content;
-    active_screen = ui_app_screen_create(app->name, back_pressed, &content);
+    if (app->fullscreen) {
+        active_screen = ui_screen_create();
+        content = lv_obj_create(active_screen);
+        lv_obj_remove_style_all(content);
+        lv_obj_set_size(content, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H);
+        lv_obj_set_pos(content, 0, UI_STATUSBAR_H);
+        lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    } else {
+        active_screen = ui_app_screen_create(app->name, back_pressed, &content);
+    }
     active_app = app;
     app->create(content);
     lv_screen_load(active_screen);
@@ -199,7 +208,7 @@ static bool bt_message(const app_msg_t *msg)
     if (bt_svc_get_message(text, sizeof(text))) {
         ui_toast_show(text);
     }
-    return true;
+    return forward_to_app(msg);
 }
 
 static void state_enter(app_state_t state)
@@ -268,6 +277,11 @@ bool app_sm_post(app_event_t event, int arg)
 void app_sm_request_open(int app_index)
 {
     app_sm_post(APP_EVT_APP_OPEN, app_index);
+}
+
+void app_sm_request_close(void)
+{
+    app_sm_post(APP_EVT_APP_CLOSE, 0);
 }
 
 esp_err_t app_sm_start(void)

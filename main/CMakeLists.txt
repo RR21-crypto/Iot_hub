@@ -13,6 +13,7 @@ idf_component_register(SRCS "main.c"
                             "apps/weather/weather_app.c"
                             "assets/weather_icons.c"
                             "services/bt_svc.c"
+                            "services/dev_console.c"
                             "services/ota_svc.c"
                             "services/storage.c"
                             "services/time_svc.c"
@@ -21,7 +22,7 @@ idf_component_register(SRCS "main.c"
                             "i2c/i2c_scan.c"
                             "rtc/rtc_time.c"
                        INCLUDE_DIRS "."
-                       REQUIRES esp32_s3_touch_lcd_4 esp_driver_i2c esp_timer spiffs nvs_flash pcf85063
+                       REQUIRES esp32_s3_touch_lcd_4 esp_lcd esp_driver_i2c esp_timer spiffs nvs_flash pcf85063
                                 esp_wifi esp_netif esp_event esp_http_server esp_http_client mbedtls
                                 app_update esp_app_format bt)
 

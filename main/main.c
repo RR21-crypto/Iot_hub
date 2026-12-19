@@ -10,6 +10,7 @@
 #include "pcf85063.h"
 #include "main.h"
 #include "core/app_sm.h"
+#include "services/dev_console.h"
 #include "services/ota_svc.h"
 #include "services/storage.h"
 #include "services/time_svc.h"
@@ -66,6 +67,11 @@ void app_main(void)
 
     // 6. We got this far, so this firmware works: cancel the OTA rollback
     ota_svc_mark_valid();
+
+    // Commands from the computer over the USB cable (screenshots, taps): see tools/board.py
+    if (dev_console_start() != ESP_OK) {
+        ESP_LOGW(TAG, "dev console not started");
+    }
 
     // 7. WiFi last: it reports WIFI_UP to the state machine, which then starts NTP and the OTA page
     if (wifi_svc_init() != ESP_OK) {

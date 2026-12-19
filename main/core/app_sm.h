@@ -64,3 +64,8 @@ bool app_sm_post(app_event_t event, int arg);
  * @brief Open an app from the home screen (launcher callback): posts APP_OPEN
  */
 void app_sm_request_open(int app_index);
+
+/**
+ * @brief Close the open app and go back to the home screen (for fullscreen apps): posts APP_CLOSE
+ */
+void app_sm_request_close(void);
