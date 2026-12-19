@@ -17,6 +17,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(ROOT, "main", "apps", "games", "farm")
 KEY = 0xF81F
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from farm_portraits import portraits  # noqa: E402
 
 # ---------------------------------------------------------------- drawing helpers
 
@@ -514,7 +516,15 @@ def seed_bag(kind):
     for y in range(9, 15):
         p(c, 3, y, sack_d)
     col = {"chili": RED, "corn": YELLOW, "tomato": (230, 70, 60), "melon": (40, 140, 60)}[kind]
-    disc(c, 8, 10.5, 2.6, col)
+    if kind == "chili":
+        for i, (x, y) in enumerate(((6, 8), (7, 9), (8, 10), (9, 11), (10, 12))):
+            disc(c, x, y, 1.6 - i * 0.15, col)
+        p(c, 5, 7, LEAF_D)
+    elif kind == "tomato":
+        disc(c, 8, 10.5, 2.8, col)
+        p(c, 8, 8, LEAF_D), p(c, 7, 8, LEAF_D), p(c, 9, 8, LEAF_D), p(c, 8, 7, LEAF_D)
+    else:
+        disc(c, 8, 10.5, 2.6, col)
     if kind == "melon":
         p(c, 7, 9, (110, 190, 90)), p(c, 9, 11, (110, 190, 90))
     return outline(c, INK)
@@ -681,6 +691,12 @@ def sign_sprout(c, x, y):       # farm shop
     rect(c, x, y - 1, 1, 4, (71, 159, 74))
     rect(c, x - 3, y - 2, 3, 2, (132, 198, 105)), rect(c, x + 1, y - 3, 3, 2, (132, 198, 105))
     rect(c, x - 4, y + 3, 9, 1, (150, 96, 60))
+
+
+def sign_cart(c, x, y):         # minimarket: shopping cart
+    rect(c, x - 4, y - 2, 7, 3, (220, 60, 50)), rect(c, x - 4, y - 2, 7, 1, (240, 120, 100))
+    rect(c, x - 5, y - 3, 1, 1, (90, 90, 100)), rect(c, x + 3, y - 3, 2, 1, (90, 90, 100))
+    rect(c, x - 3, y + 2, 1, 1, (60, 60, 70)), rect(c, x + 1, y + 2, 1, 1, (60, 60, 70))
 
 
 def sign_saw(c, x, y):          # carpenter
@@ -907,6 +923,12 @@ PEOPLE = [
                    (194, 80, 77): (250, 250, 250), (165, 66, 64): (210, 210, 220)}),
     ("WATI", 104, {(220, 134, 82): (62, 50, 62), (197, 118, 82): (44, 36, 46),
                    (194, 80, 77): (150, 100, 190), (165, 66, 64): (120, 80, 160)}),
+    ("LARAS", 104, {(220, 134, 82): (56, 44, 56), (197, 118, 82): (40, 32, 42),
+                    (194, 80, 77): (240, 242, 248), (165, 66, 64): (200, 206, 222)}),
+    ("BAYU", 185, {(92, 98, 120): (30, 26, 30), (122, 119, 164): (44, 36, 40), (160, 156, 202): (70, 56, 60),
+                   (220, 134, 82): (70, 100, 160), (197, 118, 82): (56, 80, 130)}),
+    ("RINA", 104, {(220, 134, 82): (110, 70, 50), (197, 118, 82): (86, 54, 40),
+                   (194, 80, 77): (220, 56, 60), (165, 66, 64): (180, 40, 46)}),
 ]
 # One picture, no walking frames (Tiny Dungeon people who stay at their spot)
 STILL_PEOPLE = [("WIZARD", 111), ("GRANNY", 100), ("BEARD", 88), ("LADY", 99)]
@@ -1071,9 +1093,282 @@ def kenney_town_buildings():
                                   [(0, 1), (1, 1), (2, 1)], board(sign_saw)),
         ("MINIMARKET",) + town_building([[124, 125, 126, 129], [151, 152, 153, 156], [205, 206, 207, 210]],
                                         [(0, 1, 390), (3, 1, 390), (0, 2, 386), (1, 2, 387), (2, 2, 388), (3, 2, 256)],
-                                        [(0, 1), (3, 1)], board(sign_sprout)),
+                                        [(0, 1), (3, 1)], board(sign_cart)),
         ("MOSQUE",) + mosque(),
     ]
+
+
+# ---------------------------------------------------------------- shop interiors
+#
+# Rooms are drawn from tiles like the outside: floors, walls (two rows: upper with a trim, lower
+# with a skirting board), a counter (left end, middle, right end) and furniture. Kenney pieces
+# where they fit (shelf, table, stool, anvil, sacks, potions, tools), the rest is drawn here.
+
+WOOD_T, WOOD_F, WOOD_E = (214, 160, 100), (156, 100, 62), (112, 68, 46)
+WALLS = {   # name: wallpaper colour
+    "MINT": (168, 214, 180), "PEACH": (244, 196, 156), "CREAM": (244, 232, 200),
+    "BLUE": (186, 214, 236), "GREY": (168, 174, 188),
+}
+
+
+def floor_wood():
+    c = fill((190, 126, 78))
+    for y in range(0, 16, 4):
+        rect(c, 0, y, 16, 1, (150, 94, 58))
+        rect(c, 0, y + 1, 16, 1, (206, 146, 94))
+        jx = (y * 5 + 3) % 16
+        rect(c, jx, y, 1, 4, (150, 94, 58))
+    for x, y in ((3, 2), (11, 6), (6, 10), (13, 14)):
+        p(c, x, y, (172, 110, 68))
+    return c
+
+
+def floor_tile():
+    c = fill((238, 234, 226))
+    rect(c, 8, 0, 8, 8, (220, 214, 204)), rect(c, 0, 8, 8, 8, (220, 214, 204))
+    rect(c, 0, 0, 16, 1, (196, 190, 182)), rect(c, 0, 0, 1, 16, (196, 190, 182))
+    return c
+
+
+def floor_stone():
+    c = fill((150, 152, 160))
+    speckle(c, 18, [(136, 138, 148), (166, 168, 176)], 7)
+    rect(c, 0, 0, 16, 1, (126, 128, 138)), rect(c, 0, 8, 16, 1, (126, 128, 138))
+    rect(c, 0, 0, 1, 8, (126, 128, 138)), rect(c, 8, 8, 1, 8, (126, 128, 138))
+    return c
+
+
+def wall_pair(col):
+    """Upper wall (wooden trim on top) and lower wall (skirting board at the floor)."""
+    dark = tuple(int(v * 0.88) for v in col)
+    up = fill(col)
+    for x in range(0, 16, 4):
+        rect(up, x, 0, 1, 16, dark)
+    rect(up, 0, 0, 16, 3, WOOD_F), rect(up, 0, 3, 16, 1, WOOD_E)
+    lo = fill(col)
+    for x in range(0, 16, 4):
+        rect(lo, x, 0, 1, 16, dark)
+    rect(lo, 0, 6, 16, 1, WOOD_T), rect(lo, 0, 7, 16, 1, WOOD_E)          # chair rail
+    rect(lo, 0, 12, 16, 3, WOOD_F), rect(lo, 0, 12, 16, 1, WOOD_T), rect(lo, 0, 15, 16, 1, WOOD_E)
+    return up, lo
+
+
+def counter(part):
+    """Shop counter seen from the front: light top, darker panelled front."""
+    c = new()
+    rect(c, 0, 1, 16, 5, WOOD_T), rect(c, 0, 1, 16, 1, (236, 190, 130))
+    rect(c, 0, 6, 16, 10, WOOD_F), rect(c, 0, 6, 16, 1, WOOD_E)
+    for x in (4, 11):
+        rect(c, x, 8, 1, 6, WOOD_E)
+    rect(c, 0, 15, 16, 1, WOOD_E)
+    if part == "L":
+        rect(c, 0, 1, 1, 15, OUTL)
+    if part == "R":
+        rect(c, 15, 1, 1, 15, OUTL)
+    rect(c, 0, 0, 16, 1, OUTL)
+    return c
+
+
+def register():
+    c = new()
+    rect(c, 3, 2, 10, 6, (120, 124, 140)), rect(c, 4, 3, 5, 2, (120, 230, 160))
+    rect(c, 10, 3, 2, 1, (230, 230, 236)), rect(c, 10, 5, 2, 1, (230, 230, 236))
+    rect(c, 2, 0, 6, 2, (90, 94, 110))
+    return outline(c, OUTL)
+
+
+def doormat():
+    c = fill((40, 30, 36))
+    rect(c, 2, 3, 12, 9, (170, 60, 50)), rect(c, 3, 4, 10, 7, (200, 90, 70))
+    for x in range(4, 12, 2):
+        rect(c, x, 5, 1, 5, (170, 60, 50))
+    return c
+
+
+def shelf_frame():
+    c = new(32, 32)
+    rect(c, 1, 0, 30, 32, WOOD_E), rect(c, 3, 2, 26, 29, (110, 70, 48))
+    for y in (11, 21, 30):
+        rect(c, 2, y, 28, 2, WOOD_T)
+        rect(c, 2, y + 1, 28, 1, WOOD_F)
+    return c
+
+
+def trim(c):
+    """Cut the empty border off a picture."""
+    w, h = size(c)
+    xs = [x for y in range(h) for x in range(w) if c[y][x] is not None]
+    ys = [y for y in range(h) for x in range(w) if c[y][x] is not None]
+    return [row[min(xs):max(xs) + 1] for row in c[min(ys):max(ys) + 1]]
+
+
+def shelf(kind):
+    c = shelf_frame()
+    if kind == "SEEDS":         # seed packets in rows
+        cols = [(220, 60, 50), (250, 200, 60), (230, 90, 60), (60, 150, 70), (240, 140, 60), (150, 90, 190)]
+        for r, base in enumerate((4, 14, 24)):
+            for k in range(5):
+                col = cols[(k + r * 2) % len(cols)]
+                rect(c, 4 + k * 5, base, 4, 7, col), rect(c, 5 + k * 5, base + 2, 2, 2, (250, 246, 230))
+                rect(c, 4 + k * 5, base, 4, 1, tuple(int(v * 0.7) for v in col))
+    elif kind == "JAMU":        # Kenney potions (flasks and vials)
+        bottles = [trim(dungeon(i)) for i in (113, 114, 125, 126, 115, 116, 127, 128)]
+        for r, base in enumerate((11, 21, 30)):
+            x = 4
+            for k in range(3):
+                b = bottles[(k + r * 3) % len(bottles)]
+                bw, bh = size(b)
+                paste(c, b, x, base - bh)
+                x += bw + 1
+    elif kind == "FOOD":        # jars of sambal, kerupuk tins, bottles of kecap
+        for r, base in enumerate((11, 21, 30)):
+            for k in range(4):
+                x = 4 + k * 6
+                kind_k = (k + r) % 3
+                if kind_k == 0:
+                    rect(c, x, base - 6, 5, 6, (240, 240, 236)), rect(c, x + 1, base - 4, 3, 3, (210, 60, 40))
+                    rect(c, x, base - 7, 5, 1, (220, 60, 50))
+                elif kind_k == 1:
+                    rect(c, x, base - 7, 5, 7, (250, 200, 70)), rect(c, x, base - 5, 5, 2, (230, 70, 60))
+                else:
+                    rect(c, x + 1, base - 8, 3, 8, (70, 40, 30)), rect(c, x + 2, base - 9, 1, 1, (200, 200, 200))
+                    rect(c, x + 1, base - 5, 3, 2, (250, 230, 180))
+    else:                       # GOODS: boxes, cans and bottles for the minimarket
+        cols = [(230, 70, 60), (70, 140, 220), (250, 210, 70), (90, 190, 110), (240, 150, 60)]
+        for r, base in enumerate((11, 21, 30)):
+            for k in range(6):
+                col = cols[(k * 2 + r) % len(cols)]
+                h = 6 + (k + r) % 3
+                rect(c, 4 + k * 4, base - h, 3, h, col)
+                rect(c, 4 + k * 4, base - h, 3, 1, tuple(min(255, v + 50) for v in col))
+    return outline(c, OUTL)
+
+
+def tool_rack():
+    c = new(32, 32)
+    rect(c, 0, 0, 32, 32, (170, 120, 80)), rect(c, 1, 1, 30, 30, (196, 146, 98))
+    for y in range(4, 32, 6):
+        for x in range(4, 32, 6):
+            p(c, x, y, (150, 100, 66))
+    for k, t in enumerate((115, 116, 127, 129)):
+        paste(c, town(t), (k % 2) * 16, (k // 2) * 16)
+    return outline(c, OUTL)
+
+
+def fridge():
+    c = new(16, 32)
+    rect(c, 1, 0, 14, 32, (236, 240, 246)), rect(c, 2, 2, 12, 26, (150, 200, 230))
+    for r, y in enumerate((9, 18, 27)):
+        rect(c, 2, y, 12, 1, (200, 210, 224))
+        for k in range(4):
+            col = [(230, 70, 60), (90, 190, 110), (250, 210, 70), (70, 140, 220)][(k + r) % 4]
+            rect(c, 3 + k * 3, y - 6, 2, 6, col)
+    rect(c, 1, 29, 14, 3, (190, 196, 210)), rect(c, 3, 30, 4, 1, (230, 70, 60))
+    return outline(c, OUTL)
+
+
+def window_in():
+    c = new()
+    rect(c, 2, 2, 12, 11, WOOD_F), rect(c, 3, 3, 10, 9, GLASS_T), rect(c, 3, 8, 10, 4, GLASS_B)
+    rect(c, 8, 3, 1, 9, WOOD_F), rect(c, 3, 7, 10, 1, WOOD_F)
+    rect(c, 1, 1, 3, 13, (220, 80, 80)), rect(c, 12, 1, 3, 13, (220, 80, 80))     # curtains
+    rect(c, 1, 13, 14, 1, WOOD_T)
+    return outline(c, OUTL)
+
+
+def wall_sign(icon):
+    c = new()
+    layer = new(16, 12)
+    rect(layer, 2, 2, 12, 9, (250, 236, 200))
+    icon(layer, 8, 6)
+    paste(c, outline(layer, OUTL), 0, 2)
+    return c
+
+
+def pot():
+    """Big pot of soto on the counter, with steam."""
+    c = new()
+    rect(c, 3, 7, 10, 7, (150, 156, 170)), rect(c, 2, 6, 12, 2, (190, 196, 210)), rect(c, 4, 7, 8, 1, (220, 160, 60))
+    rect(c, 1, 9, 1, 2, (120, 126, 140)), rect(c, 14, 9, 1, 2, (120, 126, 140))
+    c = outline(c, OUTL)
+    for x, y in ((6, 4), (7, 3), (6, 2), (9, 4), (10, 3), (9, 1)):
+        p(c, x, y, (240, 240, 248))
+    return c
+
+
+def plant():
+    c = new()
+    rect(c, 5, 10, 6, 5, (196, 104, 64)), rect(c, 4, 10, 8, 1, (220, 130, 80))
+    for cx, cy, r in ((8, 6, 3.2), (5, 7, 2.4), (11, 7, 2.4), (8, 3, 2.2)):
+        disc(c, cx, cy, r, (80, 170, 80))
+    for x, y in ((7, 5), (5, 6), (10, 6), (8, 2)):
+        p(c, x, y, (130, 210, 110))
+    return outline(c, OUTL)
+
+
+def interior_pix():
+    out = [("FLOOR_WOOD", floor_wood()), ("FLOOR_TILE", floor_tile()), ("FLOOR_STONE", floor_stone())]
+    for n, col in WALLS.items():
+        up, lo = wall_pair(col)
+        out += [(f"WALL_{n}_UP", up), (f"WALL_{n}_LO", lo)]
+    out += [("COUNTER_L", counter("L")), ("COUNTER_M", counter("M")), ("COUNTER_R", counter("R")),
+            ("REGISTER", register()), ("DOORMAT", doormat()), ("POT", pot()), ("PLANT", plant()),
+            ("TABLE", dungeon(72)), ("STOOL", dungeon(73)), ("ANVIL", dungeon(74)), ("SACK", town(107)),
+            ("CRATE", urban(300)), ("CABINET", dungeon(75)),
+            ("SHELF_SEEDS", shelf("SEEDS")), ("SHELF_JAMU", shelf("JAMU")), ("SHELF_FOOD", shelf("FOOD")),
+            ("SHELF_GOODS", shelf("GOODS")), ("TOOL_RACK", tool_rack()), ("FRIDGE", fridge()),
+            ("WINDOW_IN", window_in()), ("SIGN_CROSS", wall_sign(sign_cross)), ("SIGN_BOWL", wall_sign(sign_bowl)),
+            ("SIGN_SPROUT", wall_sign(sign_sprout)), ("SIGN_TOOLS", wall_sign(sign_tools))]
+    return out
+
+
+# ---------------------------------------------------------------- food and drink icons
+
+def food_icon(kind):
+    c = new()
+    if kind == "TEH":           # glass of sweet iced tea
+        rect(c, 4, 3, 8, 11, (200, 230, 250)), rect(c, 5, 6, 6, 7, (200, 110, 40)), rect(c, 5, 6, 6, 1, (230, 150, 70))
+        rect(c, 6, 7, 2, 2, (240, 250, 255)), rect(c, 9, 1, 1, 6, (240, 80, 80))
+    elif kind == "NASI":        # plate of nasi pecel
+        ellipse(c, 8, 10, 7, 4, (240, 240, 236)), ellipse(c, 8, 9, 4, 2.6, (252, 252, 250))
+        p(c, 4, 10, (90, 170, 70)), p(c, 5, 11, (90, 170, 70)), p(c, 11, 10, (200, 120, 50)), p(c, 12, 11, (150, 80, 40))
+        rect(c, 6, 11, 4, 1, (160, 90, 40))
+    elif kind == "SOTO":        # bowl of soto ayam
+        ellipse(c, 8, 9, 7, 3, (250, 210, 90)), rect(c, 2, 9, 13, 3, (230, 80, 60)), ellipse(c, 8, 12, 5, 2.5, (230, 80, 60))
+        p(c, 6, 8, (90, 170, 70)), p(c, 10, 9, (250, 250, 240))
+        for x, y in ((6, 4), (7, 3), (9, 5), (10, 4)):
+            p(c, x, y, (230, 230, 240))
+    elif kind == "ROTI":
+        ellipse(c, 8, 9, 7, 4.5, (220, 150, 70)), ellipse(c, 8, 8, 6, 3, (240, 180, 100))
+        for x in (5, 8, 11):
+            rect(c, x, 7, 1, 2, (190, 120, 50))
+    elif kind == "KOPI":
+        rect(c, 3, 5, 9, 9, (250, 250, 246)), rect(c, 4, 6, 7, 2, (150, 90, 50)), rect(c, 12, 7, 2, 4, (250, 250, 246))
+        for x, y in ((6, 3), (7, 2), (9, 3)):
+            p(c, x, y, (220, 220, 230))
+    elif kind == "JAMU":        # turmeric jamu in a bottle
+        rect(c, 6, 1, 4, 3, (160, 110, 70)), rect(c, 5, 4, 6, 10, (250, 190, 40)), rect(c, 6, 6, 2, 5, (255, 230, 120))
+        rect(c, 5, 8, 6, 3, (250, 246, 230)), p(c, 7, 9, (60, 140, 60)), p(c, 8, 9, (60, 140, 60))
+    else:                       # JAMU_SUPER: beras kencur, a bigger bottle
+        rect(c, 6, 0, 4, 2, (160, 110, 70)), rect(c, 4, 2, 8, 13, (240, 226, 190)), rect(c, 5, 4, 2, 8, (255, 250, 230))
+        rect(c, 4, 7, 8, 4, (90, 160, 80)), p(c, 7, 8, (250, 220, 90)), p(c, 8, 9, (250, 220, 90))
+    return outline(c, OUTL)
+
+
+def icon_stamina():
+    c = new()
+    pts = [(9, 1), (8, 2), (7, 3), (6, 4), (5, 5), (4, 6), (4, 7), (5, 7), (6, 7), (7, 7), (8, 7), (7, 8), (6, 9),
+           (5, 10), (4, 11), (3, 12), (3, 13)]
+    for x, y in pts:
+        p(c, x, y, (255, 214, 70))
+    rect(c, 7, 2, 3, 1, (255, 214, 70)), rect(c, 6, 3, 3, 1, (255, 214, 70)), rect(c, 5, 4, 3, 2, (255, 214, 70))
+    rect(c, 9, 7, 2, 1, (255, 214, 70)), rect(c, 8, 8, 2, 1, (255, 214, 70)), rect(c, 7, 9, 2, 1, (255, 214, 70))
+    rect(c, 5, 6, 6, 2, (255, 214, 70)), rect(c, 6, 10, 2, 1, (255, 214, 70)), rect(c, 4, 12, 2, 1, (255, 214, 70))
+    p(c, 6, 4, (255, 246, 190)), p(c, 7, 3, (255, 246, 190))
+    return outline(c, OUTL)
+
+
+FOODS = ["TEH", "NASI", "SOTO", "ROTI", "KOPI", "JAMU", "JAMU_SUPER"]
 
 
 # ---------------------------------------------------------------- output
@@ -1102,7 +1397,8 @@ PIX = [
     ("CHILI2", crop_style(chili(2))), ("CHILI3", crop_style(chili(3))), ("CORN2", crop_style(corn(2))),
     ("CORN3", crop_style(corn(3))), ("TOMATO2", crop_style(tomato(2))), ("TOMATO3", crop_style(tomato(3))),
     ("MELON2", crop_style(melon(2))), ("MELON3", crop_style(melon(3))),
-] + kenney_pix() + kenney_town_pix() + [(n, c) for n, c, _ in BUILDINGS]
+] + kenney_pix() + kenney_town_pix() + [(n, c) for n, c, _ in BUILDINGS] + interior_pix()
+PIX += [(f"PORTRAIT_{n}", c) for n, c in portraits()]
 PIX_WINDOWS = {n: w for n, _, w in BUILDINGS}
 LOOKS = [n for n, _, _ in PEOPLE] + [n for n, _ in STILL_PEOPLE]
 
@@ -1116,7 +1412,8 @@ IMG = [
     ("CHILI", produce("chili")), ("CORN", produce("corn")), ("TOMATO", produce("tomato")), ("MELON", produce("melon")),
     ("SEED_CHILI", seed_bag("chili")), ("SEED_CORN", seed_bag("corn")), ("SEED_TOMATO", seed_bag("tomato")),
     ("SEED_MELON", seed_bag("melon")), ("BAG", bag_icon()), ("HAND", battle(196)),
-]
+    ("STAMINA", icon_stamina()),
+] + [(f"FOOD_{n}", food_icon(n)) for n in FOODS]
 IMG = [(n, kenney_style(c)) for n, c in IMG]
 APP_ICON_SCALE = 3
 

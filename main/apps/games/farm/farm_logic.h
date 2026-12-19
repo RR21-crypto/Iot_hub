@@ -12,6 +12,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define FARM_DAY_SECS           86400u
@@ -26,7 +27,8 @@
 #define FARM_FIELD_H            4
 #define FARM_PLOTS              (FARM_FIELD_W * FARM_FIELD_H)
 
-#define FARM_SAVE_VERSION       1
+#define FARM_SAVE_VERSION       2                       // 1 -> 2: stamina and carried food appended
+#define FARM_STAMINA_MAX        100
 #define FARM_LETTER_LEN         100
 
 typedef enum {
@@ -54,6 +56,43 @@ typedef enum {
     FARM_UPGRADE_CAN,   // waters 3x3
     FARM_UPGRADE_COUNT,
 } farm_upgrade_t;
+
+// Food and drink: meals are eaten at the warung, the rest is carried in the bag
+typedef enum {
+    FARM_FOOD_TEH,
+    FARM_FOOD_NASI,
+    FARM_FOOD_SOTO,
+    FARM_FOOD_ROTI,
+    FARM_FOOD_KOPI,
+    FARM_FOOD_JAMU,
+    FARM_FOOD_JAMU_SUPER,
+    FARM_FOOD_COUNT,
+} farm_food_t;
+
+typedef struct {
+    const char *name;
+    uint16_t price;
+    uint8_t stamina;        // given back when eaten
+    uint8_t carry;          // 1 = goes into the bag, 0 = eaten on the spot
+} farm_food_info_t;
+
+// Shops: what a counter (or the farm stall) sells
+typedef enum {
+    FARM_SHOP_NONE,
+    FARM_SHOP_STALL,        // farm stall: basic seeds
+    FARM_SHOP_TANI,         // Toko Tani: every seed
+    FARM_SHOP_BESI,         // Toko Besi: tool upgrades
+    FARM_SHOP_WARUNG,       // meals
+    FARM_SHOP_APOTEK,       // jamu
+    FARM_SHOP_MINI,         // bread and coffee
+    FARM_SHOP_COUNT,
+} farm_shop_t;
+
+typedef enum {
+    FARM_BUY_OK,
+    FARM_BUY_NO_COINS,
+    FARM_BUY_FULL,          // meal while not hungry, or the bag holds 99 already
+} farm_buy_t;
 
 typedef enum {
     FARM_STAGE_EMPTY = -1,
@@ -93,7 +132,14 @@ typedef struct {
     uint32_t earned;
     char letter[FARM_LETTER_LEN + 1];
     farm_plot_t plots[FARM_PLOTS];
+    // version 2
+    uint8_t stamina;        // 0..FARM_STAMINA_MAX, full again every new day
+    uint8_t food[FARM_FOOD_COUNT];      // carried food
+    uint8_t spare[40];      // room for later fields without another save version
 } farm_state_t;
+
+// Offset where version 2 fields start (a version 1 save ends there, plus padding)
+#define FARM_V1_SIZE_MIN        offsetof(farm_state_t, stamina)
 
 const farm_crop_info_t *farm_crop_info(farm_crop_t crop);
 
@@ -145,6 +191,29 @@ bool farm_buy_seeds(farm_state_t *s, farm_crop_t crop, int count);
 bool farm_buy_upgrade(farm_state_t *s, farm_upgrade_t up);
 
 int farm_basket_count(const farm_state_t *s);
+
+const farm_food_info_t *farm_food_info(farm_food_t food);
+
+/**
+ * @brief Buy food: a meal is eaten at once (stamina), anything else goes into the bag
+ */
+farm_buy_t farm_buy_food(farm_state_t *s, farm_food_t food);
+
+/**
+ * @brief Eat something from the bag. Returns false if there is none or stamina is full.
+ */
+bool farm_eat(farm_state_t *s, farm_food_t food);
+
+/**
+ * @brief Spend stamina on work. Returns false (and spends nothing) if there is not enough.
+ */
+bool farm_tire(farm_state_t *s, int cost);
+
+/**
+ * @brief Bring an old save up to this version (fills new fields). len = bytes that were read.
+ * @return false if the data cannot be used
+ */
+bool farm_upgrade_save(farm_state_t *s, size_t len);
 
 int farm_day(const farm_state_t *s);
 

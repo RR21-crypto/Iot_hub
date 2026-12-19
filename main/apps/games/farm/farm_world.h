@@ -21,6 +21,12 @@ typedef enum {
     AREA_RIVER,         // Sungai & Kolam
     AREA_RANCH,         // Peternakan
     AREA_MINE,          // Tambang & Bukit Keramat
+    // shop interiors (entered through a building's door, left over the door mat)
+    AREA_IN_MINI,
+    AREA_IN_BESI,
+    AREA_IN_APOTEK,
+    AREA_IN_WARUNG,
+    AREA_IN_TANI,
     AREA_COUNT,
 } area_id_t;
 
@@ -32,6 +38,8 @@ typedef struct {
     uint8_t w, h;               // size in tiles (for taps)
     farm_pix_id_t pix;          // picture (drawn at 2x)
     const char *name;           // shown when tapped; NULL = the farm's own things
+    uint8_t inside;             // area behind its door (area_id_t), 0 = cannot be entered
+    uint8_t door;               // door column + 1 (0 = the middle column)
 } area_thing_t;
 
 // Someone (or some animal) living in an area: wanders around its home tile
@@ -42,6 +50,8 @@ typedef struct {
     uint8_t look;               // person: farm_look_t; animal: farm_animal_t
     uint8_t tx, ty;             // home tile
     uint8_t range;              // how far it wanders from home (tiles), 0 = stays
+    uint8_t shop;               // shopkeeper of this farm_shop_t, 0 = none
+    uint16_t portrait;          // farm_pix_id_t of a big dialog portrait, 0 = none (small sprite)
     const char *name;           // people only
     const char *lines;          // what they say, lines separated by '|'
 } area_npc_t;
@@ -57,6 +67,9 @@ typedef struct {
      * x post box, e hedge, L traffic light, G road sign, P fruit stall, V vegetable stall,
      * H farm house, S market stall, M mailbox, B shipping box, K building (tap: its name),
      * X other big picture.
+     * Inside shops: , floor, D door mat (walk on it to leave); blocked: 0 nothing, I wall,
+     * Q floor behind the counter, C counter (talk to the shopkeeper), t table, j stool, Z plant,
+     * Y sack.
      * Roads, sand, water and fences join up with their neighbours when drawn.
      */
     const char rows[WORLD_ROWS][WORLD_COLS + 1];
@@ -66,6 +79,8 @@ typedef struct {
     const area_npc_t *npcs;
     uint8_t npc_count;
     int16_t car_lane[2];        // cars: x centre (map px) of the down lane and the up lane, 0 = none
+    uint16_t floor;             // inside: floor picture (farm_pix_id_t), 0 = outdoors
+    uint16_t wall;              // inside: upper wall picture; the lower wall is the next one
 } area_t;
 
 const area_t *world_area(int id);

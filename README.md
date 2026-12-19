@@ -18,7 +18,10 @@ and a state machine are separated so new features can be added without touching 
   - **Games**: a menu of games. First game: **Tani Santuy**, a small farm sim (dig, plant, water,
     harvest, ship, buy seeds and tool upgrades) in the village of Desa Polos: nine screens joined
     at their edges (farm, lane, town crossroads with traffic, alun-alun, beach, village hall,
-    river, ranch, mine), with villagers who walk around and talk, animals and cars. Fast time
+    river, ranch, mine), with villagers who walk around and talk, animals and cars. Five shops
+    can be entered (minimarket, hardware store, pharmacy, warung, farm shop): the shopkeeper talks
+    with a big visual-novel style portrait, then sells seeds, tools, meals, jamu or snacks.
+    Digging and watering cost stamina; food and jamu give it back. Fast time
     (1 day = 4 minutes) or real time, day/night lighting with lit windows, rain that follows the
     real weather, floating joystick + A button or tap-to-walk. The A button picks the right tool
     by itself (dig, plant, water, pick); the other tools are in a bag button. Progress saved in NVS
@@ -126,4 +129,5 @@ in that folder). ESP-IDF, LVGL and the managed components are under their respec
 
 The farm game's ground, trees, fences, buildings, townspeople and cars use the **Tiny Town**,
 **Tiny Battle**, **Tiny Dungeon** and **RPG Urban** packs by [Kenney](https://www.kenney.nl) (CC0 / public domain; sheets and license
-files in `tools/assets/kenney`). The farmer, crops, animals and icons are drawn in `tools/make_farm_art.py`.
+files in `tools/assets/kenney`). The farmer, crops, animals, icons and shop furniture are drawn in
+`tools/make_farm_art.py`, the dialog portraits in `tools/farm_portraits.py`.

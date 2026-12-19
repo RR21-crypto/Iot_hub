@@ -13,6 +13,16 @@ static const farm_crop_info_t crops[FARM_CROP_COUNT] = {
     [FARM_CROP_MELON]  = { "Watermelon", 60, 210, 5 },
 };
 
+static const farm_food_info_t foods[FARM_FOOD_COUNT] = {
+    [FARM_FOOD_TEH]        = { "Teh manis",          5,  15, 0 },
+    [FARM_FOOD_NASI]       = { "Nasi pecel",        15,  40, 0 },
+    [FARM_FOOD_SOTO]       = { "Soto ayam",         30,  75, 0 },
+    [FARM_FOOD_ROTI]       = { "Roti",              10,  25, 1 },
+    [FARM_FOOD_KOPI]       = { "Kopi susu",         15,  35, 1 },
+    [FARM_FOOD_JAMU]       = { "Jamu kunyit",       25,  50, 1 },
+    [FARM_FOOD_JAMU_SUPER] = { "Jamu beras kencur", 45, 100, 1 },
+};
+
 static const uint16_t upgrade_prices[FARM_UPGRADE_COUNT] = { 200, 300 };
 static const char *const upgrade_names[FARM_UPGRADE_COUNT] = { "Big hoe", "Big can" };
 
@@ -45,6 +55,7 @@ void farm_new(farm_state_t *s)
     s->clock = FARM_START_CLOCK;
     s->coins = 30;
     s->seeds[FARM_CROP_CHILI] = 6;
+    s->stamina = FARM_STAMINA_MAX;
     s->mail_unread = 1;
     snprintf(s->letter, sizeof(s->letter), "%s",
              "Welcome to your farm! Dig, plant, water, then sell at the box. Real rain waters the field.");
@@ -52,6 +63,9 @@ void farm_new(farm_state_t *s)
 
 void farm_advance(farm_state_t *s, uint32_t dt, bool raining)
 {
+    if ((s->clock + dt) / FARM_DAY_SECS != s->clock / FARM_DAY_SECS) {
+        s->stamina = FARM_STAMINA_MAX;      // a new day: rested
+    }
     for (int i = 0; i < FARM_PLOTS; i++) {
         farm_plot_t *p = &s->plots[i];
         if (!p->tilled) {
@@ -150,9 +164,11 @@ static int water_one(farm_state_t *s, farm_plot_t *p)
     if (!p->tilled) {
         return 0;
     }
-    bool was_wet = p->wet_until > s->clock;
+    if (p->wet_until > s->clock) {
+        return 0;       // still wet: watering again changes nothing (and costs nothing)
+    }
     p->wet_until = s->clock + FARM_WATER_SECS;
-    return was_wet ? 0 : 1;
+    return 1;
 }
 
 int farm_dig(farm_state_t *s, int plot)
@@ -252,4 +268,68 @@ int farm_day(const farm_state_t *s)
 int farm_minute_of_day(const farm_state_t *s)
 {
     return (int)((s->clock % FARM_DAY_SECS) / 60);
+}
+
+const farm_food_info_t *farm_food_info(farm_food_t food)
+{
+    return &foods[food < FARM_FOOD_COUNT ? food : 0];
+}
+
+static void add_stamina(farm_state_t *s, int n)
+{
+    s->stamina = (uint8_t)(s->stamina + n > FARM_STAMINA_MAX ? FARM_STAMINA_MAX : s->stamina + n);
+}
+
+farm_buy_t farm_buy_food(farm_state_t *s, farm_food_t food)
+{
+    if (food >= FARM_FOOD_COUNT) {
+        return FARM_BUY_FULL;
+    }
+    const farm_food_info_t *f = &foods[food];
+    if (s->coins < f->price) {
+        return FARM_BUY_NO_COINS;
+    }
+    if (f->carry ? s->food[food] >= 99 : s->stamina >= FARM_STAMINA_MAX) {
+        return FARM_BUY_FULL;
+    }
+    s->coins -= f->price;
+    if (f->carry) {
+        s->food[food]++;
+    } else {
+        add_stamina(s, f->stamina);
+    }
+    return FARM_BUY_OK;
+}
+
+bool farm_eat(farm_state_t *s, farm_food_t food)
+{
+    if (food >= FARM_FOOD_COUNT || s->food[food] == 0 || s->stamina >= FARM_STAMINA_MAX) {
+        return false;
+    }
+    s->food[food]--;
+    add_stamina(s, foods[food].stamina);
+    return true;
+}
+
+bool farm_tire(farm_state_t *s, int cost)
+{
+    if (s->stamina < cost) {
+        return false;
+    }
+    s->stamina = (uint8_t)(s->stamina - cost);
+    return true;
+}
+
+bool farm_upgrade_save(farm_state_t *s, size_t len)
+{
+    if (s->version == FARM_SAVE_VERSION && len == sizeof(*s)) {
+        return true;
+    }
+    if (s->version == 1 && len >= FARM_V1_SIZE_MIN && len < sizeof(*s)) {
+        memset((uint8_t *)s + FARM_V1_SIZE_MIN, 0, sizeof(*s) - FARM_V1_SIZE_MIN);
+        s->stamina = FARM_STAMINA_MAX;
+        s->version = FARM_SAVE_VERSION;
+        return true;
+    }
+    return false;
 }
