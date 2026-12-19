@@ -1,38 +1,75 @@
-# IOT_hub
+# Tani Santuy (ESP32-S3 pixel-art farm game)
 
-A smartphone-style UI template for the **Waveshare ESP32-S3-Touch-LCD-4** (480×480 touch screen),
-built with **ESP-IDF v6.1** and **LVGL 9.5**. Meant as a base for future IoT projects: apps, services
-and a state machine are separated so new features can be added without touching the rest.
+A relaxed farm life game that runs on a **Waveshare ESP32-S3-Touch-LCD-4** (480×480 touch screen,
+no GPU). You farm in the village of Desa Polos, walk through a town with traffic, enter shops,
+talk to villagers and challenge them to tic-tac-toe, ular tangga (snakes and ladders) or chess.
+Written in C with **ESP-IDF v6.1** and **LVGL 9.5**, and it keeps **30+ fps**.
 
-## Features
+The game is an app inside **Anna Hub**, the smartphone-style firmware from my
+[IoT Hub base](https://github.com/RR21-crypto/Iot_hub) (home screen, WiFi, clock, weather, OTA
+updates, Bluetooth). The Hub was built first as a reusable base. This game is the first big project
+built on it.
 
-- **Home screen** with app icons, **status bar** (clock, WiFi, Bluetooth) and a **quick panel**
-  (tap or swipe down on the status bar) with WiFi and Bluetooth toggles
-- **Apps**
-  - **Gallery**: JPG photos and animated GIFs from flash, swipe to browse
-  - **Clock**: clock, stopwatch with laps, countdown timer
-  - **Notes**: write notes with the on-screen keyboard, kept across reboots and re-flashing
-  - **Weather**: current weather + 3-day forecast ([Open-Meteo](https://open-meteo.com), no API key),
-    automatic location (IP based) or city search
-  - **Settings**: WiFi setup, firmware update, I2C device scan, memory/storage info, FPS overlay
-  - **Games**: a menu of games. First game: **Tani Santuy**, a small farm sim (dig, plant, water,
-    harvest, ship, buy seeds and tool upgrades) in the village of Desa Polos: nine screens joined
-    at their edges (farm, lane, town crossroads with traffic, alun-alun, beach, village hall,
-    river, ranch, mine), with villagers who walk around and talk, animals and cars. Five shops
-    can be entered (minimarket, hardware store, pharmacy, warung, farm shop): the shopkeeper talks
-    with a big visual-novel style portrait, then sells seeds, tools, meals, jamu or snacks.
-    Digging and watering cost stamina; food and jamu give it back. Some villagers challenge you
-    to a mini game against a simple bot: tic-tac-toe, ular tangga (snakes and ladders) or catur
-    (chess with all the rules and an alpha-beta bot); the first win of the day against each of
-    them pays coins. Fast time
-    (1 day = 4 minutes) or real time, day/night lighting with lit windows, rain that follows the
-    real weather, floating joystick + A button or tap-to-walk. The A button picks the right tool
-    by itself (dig, plant, water, pick); the other tools are in a bag button. Progress saved in NVS
-- **WiFi** setup on the screen; time synced over NTP and kept in the on-board RTC (PCF85063)
-- **Firmware update over WiFi (OTA)** from a web browser, protected by a 4-digit code shown on
-  the screen, with automatic rollback if the new firmware does not start
-- **Bluetooth Low Energy**: the board shows up as "Anna Hub"; read its info or send text to the
-  screen from a phone (e.g. with nRF Connect)
+| | | |
+|---|---|---|
+| ![Farm in the rain](docs/screenshots/farm_rain.png) | ![Town crossroads](docs/screenshots/town.png) | ![Town at night](docs/screenshots/town_night.png) |
+| Kebun Mbah: the rain follows the real weather | Pusat Kota: cars stop for people | Night: lit windows and street lamps |
+| ![Alun-alun](docs/screenshots/alun.png) | ![Warung](docs/screenshots/warung.png) | ![Chess](docs/screenshots/chess.png) |
+| Alun-alun with villagers | Shops with visual-novel portraits | Chess against Mbah Wiryo |
+
+## The game
+
+- **Farming:** dig, plant, water and harvest four crops, then ship them for coins. Buy seeds and
+  bigger tools (3×3 hoe and watering can). The A button picks the right tool by itself.
+- **A village to walk around:** nine screens joined at their edges: farm, a lane with houses for
+  sale, a town crossroads with cars and traffic lights, the alun-alun, beach, village hall,
+  river, ranch and an old mine. Villagers walk around and talk, and there are animals.
+- **Shops you can enter:** minimarket, hardware store, pharmacy, warung and farm shop. The
+  shopkeeper greets you with a large visual-novel style portrait, then sells seeds, tools, meals,
+  jamu or snacks.
+- **Stamina:** digging and watering make you tired. Food and jamu give stamina back, and it fills
+  up again each new day.
+- **Mini games against villagers:**
+  - **Tic-tac-toe** with Rizky and Sari.
+  - **Ular tangga** (snakes and ladders) with Bimo and Nisa.
+  - **Chess** with Pak RT Darto, Mas Eko and Mbah Wiryo, from easy to hard.
+
+  The first win of the day against each villager pays coins.
+- **Time and weather:** fast time (1 day = 4 minutes) or real time. Day and night lighting with
+  lit windows. When it rains outside your house (live weather), it rains on your farm and waters
+  the crops.
+- **Controls:** floating joystick + A button, or tap to walk. Progress is saved in flash.
+
+<p align="center"><img src="docs/screenshots/ular.png" width="360" alt="Ular tangga"></p>
+
+## Technical highlights
+
+- **30+ fps on a microcontroller.** The map is a 480×416 canvas in PSRAM, with day/night applied
+  through colour lookup tables.
+  - Rain drops and other small changes are written straight to the LCD, skipping LVGL's
+    per-area overhead.
+  - Moving to a new area draws one tile row per frame instead of the whole screen at once.
+  - Measured: the game loop runs at about 48 ticks/s, the slowest LVGL frame on the map is
+    27 ms, and mini game frames stay under 11 ms.
+- **Chess engine on the device.**
+  - Full legal move generation (castling, en passant, promotion), verified on the board with
+    perft: 8,902 positions at depth 3 from the start, 2,039 at depth 2 for "Kiwipete".
+  - The bot is an alpha-beta search with quiescence and a node limit. Each opponent gets a
+    different depth and an amount of randomness, so the easy ones make human-looking mistakes.
+  - The bot thinks in its own low-priority FreeRTOS task (0.03–1.5 s), so the screen keeps moving.
+- **Art pipeline.**
+  - Python scripts (`tools/make_farm_art.py`, `tools/farm_portraits.py`) build every picture into
+    RGB565 C arrays.
+  - Ground, buildings, people and cars come from Kenney's CC0 packs, recoloured and autotiled.
+  - The farmer, crops, animals, shop furniture and the 64×72 anime portraits are drawn by code.
+- **World as data.** Areas are 15×13 character maps with a legend (`farm_world.c`). Roads, sand,
+  water and fences join up with their neighbours automatically.
+- **Saves that survive updates.** The game state is a versioned struct in NVS with migration from
+  older versions and spare bytes reserved for new fields.
+- **Testable hardware.** A USB dev console takes screenshots, sends touches and runs game
+  commands. That made scripted playtests and an on-device selftest (game rules, chess perft, bot
+  timing) possible.
+- **Fits in flash.** The whole firmware is 2.7 MB in a 3 MB OTA slot, and it updates over WiFi.
 
 ## Hardware
 
@@ -49,7 +86,8 @@ and a state machine are separated so new features can be added without touching 
    idf.py set-target esp32s3
    idf.py build flash monitor
    ```
-3. On the board: **Settings > WiFi > Scan**, pick your network and enter the password (2.4 GHz only).
+3. On the board: **Settings > WiFi > Scan**, pick your network (2.4 GHz). WiFi is needed for the
+   clock and the live weather only. Then open **Games > Tani Santuy**.
 
 ### Updating over WiFi
 
@@ -58,22 +96,21 @@ and a state machine are separated so new features can be added without touching 
    computer on the same network.
 3. Choose `build/anna_display.bin`, type the 4-digit code from the screen and press **Upload**.
 
-OTA updates the program only. Gallery pictures are written by a cable flash.
-
 ### Dev console (testing from a computer)
 
-With the board on USB, `tools/board.py` takes screenshots and taps the screen through the USB serial
-console (close any serial monitor first):
+With the board on USB, `tools/board.py` talks to the firmware over the USB serial console (close
+any serial monitor first):
 ```
 python tools/board.py shot screen.png        # screenshot as PNG
 python tools/board.py tap 240 300            # touch the screen
-python tools/board.py swipe 80 330 140 330 150 1000   # drag, then hold 1 s
 python tools/board.py open Games             # open an app by name
 python tools/board.py cmd fps 2000           # frame statistics
-python tools/board.py cmd farm state         # game commands (while the game is open)
+python tools/board.py cmd farm state         # game state (while the game is open)
+python tools/board.py cmd farm selftest      # rules, save migration, chess perft and bot timing
+python tools/board.py cmd farm mg 7          # start the chess game against Mbah Wiryo
 ```
-Run `python tools/board.py cmd help` for the full list. The port is COM3 by default (`--port` or
-the `BOARD_PORT` environment variable to change it).
+Run `python tools/board.py cmd help` and `cmd farm` for the full lists. The port is COM3 by
+default (`--port` or the `BOARD_PORT` environment variable to change it).
 
 ### Windows Smart App Control
 
@@ -84,53 +121,26 @@ has blocked this file"), point CMake at the Python stand-in in `tools/`: in `bui
 ## Project layout
 
 ```
-main/
-  main.c, main.h        boot sequence and app-wide settings (time zone, default weather city...)
-  core/                 app_sm: event-driven, table-based state machine; app_registry: list of apps
-  ui/                   theme, status bar, quick panel, home screen, toasts
-  apps/<name>/          one folder per app
-  services/             storage, time, WiFi, OTA, weather, Bluetooth (each runs on its own,
-                        reports to the state machine with app_sm_post())
-  i2c/, rtc/, assets/   I2C scanner, RTC helpers, generated weather icons
-components/
-  esp32_s3_touch_lcd_4/ Waveshare BSP 1.1.0 (V3.0 board), patched for ESP-IDF v6
-  pcf85063/             RTC driver
-main/apps/games/        Games menu; one folder per game (farm/: rules, drawing, generated pixel art)
-data/gallery/           your photos/GIFs (not in git, see the README there)
-tools/                  board.py dev console client, image/icon/pixel-art generators (Python + Pillow)
+main/apps/games/farm/
+  farm_logic.c/.h       rules and save: crops, coins, stamina, food (no LVGL, testable)
+  farm_world.c/.h       the nine areas and five shop interiors as character maps, villagers
+  farm_game.c           drawing, lighting, rain, actors and cars, controls, shops, dialogs
+  farm_mg.c/.h          mini game rules and bots (tic-tac-toe, ular tangga, chess engine)
+  farm_minigame.c/.h    mini game screen
+  farm_art.c/.h         generated pixel art (do not edit, run tools/make_farm_art.py)
+main/apps/games/        games menu
+main/                   the Anna Hub base: core/ (state machine, app registry), ui/, services/
+                        (WiFi, time, OTA, weather, Bluetooth, dev console), other apps
+components/             Waveshare BSP (patched for ESP-IDF v6), PCF85063 RTC driver
+tools/                  board.py dev console client, art generators (Python + Pillow), Kenney sheets
 ```
 
-### Adding an app
+## Licenses and credits
 
-1. Create `main/apps/<name>/<name>_app.c/.h` defining a `const app_desc_t <name>_app`
-   (name, icon, `create`, and optionally `destroy`, `on_tick`, `on_event`).
-2. Add it to the `apps[]` table in `main/core/app_registry.c`.
-3. Add the `.c` file to `main/CMakeLists.txt`.
-
-App callbacks run with the display lock held, so they can use LVGL directly. Long work (network,
-sensors) belongs in a service task that posts an event when it is done.
-
-## Flash layout
-
-| Partition | Size | Content |
-|---|---|---|
-| ota_0 / ota_1 | 3 MB each | firmware (two slots for OTA) |
-| gallery | 6 MB | SPIFFS image built from `data/gallery` |
-| user | ~4 MB | SPIFFS for notes, never overwritten by flashing |
-
-## Notes
-
-- The SD card slot cannot be used: its pins are shared with the LCD in this BSP.
-- The ESP32-S3 has Bluetooth Low Energy only (no Classic Bluetooth / file sharing to phones).
-- If WiFi works but the board cannot be reached from a laptop, check that both are on the same
-  access point (some WiFi extenders isolate clients).
-
-## Licenses
+Ground, trees, fences, buildings, townspeople and cars use the **Tiny Town**, **Tiny Battle**,
+**Tiny Dungeon** and **RPG Urban** packs by [Kenney](https://www.kenney.nl) (CC0 / public domain;
+sheets and license files in `tools/assets/kenney`). The farmer, crops, animals, icons, shop
+furniture and dialog portraits are drawn by the scripts in `tools/`.
 
 The Waveshare BSP in `components/esp32_s3_touch_lcd_4` keeps its own license (see the LICENSE file
 in that folder). ESP-IDF, LVGL and the managed components are under their respective licenses.
-
-The farm game's ground, trees, fences, buildings, townspeople and cars use the **Tiny Town**,
-**Tiny Battle**, **Tiny Dungeon** and **RPG Urban** packs by [Kenney](https://www.kenney.nl) (CC0 / public domain; sheets and license
-files in `tools/assets/kenney`). The farmer, crops, animals, icons and shop furniture are drawn in
-`tools/make_farm_art.py`, the dialog portraits in `tools/farm_portraits.py`.
