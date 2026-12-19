@@ -1,8 +1,22 @@
-# IOT_hub
+# IoT Hub (Anna Hub)
 
-A smartphone-style UI template for the **Waveshare ESP32-S3-Touch-LCD-4** (480×480 touch screen),
-built with **ESP-IDF v6.1** and **LVGL 9.5**. Meant as a base for future IoT projects: apps, services
-and a state machine are separated so new features can be added without touching the rest.
+A smartphone-style UI base for the **Waveshare ESP32-S3-Touch-LCD-4** (480×480 touch screen),
+built with **ESP-IDF v6.1** and **LVGL 9.5**. It is meant as the starting point for IoT projects:
+apps, background services and an event-driven state machine are kept apart, so a new project only
+adds its own apps and services and gets WiFi, time, OTA updates, Bluetooth and a USB test console
+for free.
+
+**Built on this base:** [Tani Santuy](https://github.com/RR21-crypto/tani-santuy-esp32), a
+pixel-art farm life game with a village, shops, villagers and mini games running at 30+ fps.
+
+## Use it as a base
+
+1. Press **Use this template** on GitHub (or clone it) and rename the project in the top-level
+   `CMakeLists.txt`.
+2. Keep the services you need (`main/services/`), remove the sample apps you don't need from
+   `main/core/app_registry.c` and `main/CMakeLists.txt`.
+3. Add your own apps (see [Adding an app](#adding-an-app)) and services (a task that does the slow
+   work and posts an event to the state machine with `app_sm_post()`).
 
 ## Features
 
@@ -46,6 +60,21 @@ and a state machine are separated so new features can be added without touching 
 3. Choose `build/anna_display.bin`, type the 4-digit code from the screen and press **Upload**.
 
 OTA updates the program only. Gallery pictures are written by a cable flash.
+
+### Dev console (testing from a computer)
+
+With the board on USB, `tools/board.py` takes screenshots and taps the screen through the USB serial
+console (close any serial monitor first), so apps can be tested by scripts:
+```
+python tools/board.py shot screen.png        # screenshot as PNG
+python tools/board.py tap 240 300            # touch the screen
+python tools/board.py swipe 80 330 140 330 150 1000   # drag, then hold 1 s
+python tools/board.py open Clock             # open an app by name
+python tools/board.py cmd mem                # memory use
+```
+Run `python tools/board.py cmd help` for the full list. Apps can add their own commands with
+`dev_console_register()`. The port is COM3 by default (`--port` or the `BOARD_PORT` environment
+variable to change it).
 
 ## Project layout
 
