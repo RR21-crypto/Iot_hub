@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # Firmware version: shown in Settings and on the OTA page. Bump it for every release.
-set(PROJECT_VER "1.7.0")
+set(PROJECT_VER "1.8.0")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
