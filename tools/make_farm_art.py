@@ -867,6 +867,215 @@ def kenney_buildings():
     return b
 
 
+# ---------------------------------------------------------------- town, people, animals and cars
+#
+# RPG Urban Pack (Kenney, CC0): asphalt, pavement, street furniture, modern shop houses (ruko),
+# cars and the walking townspeople (4 directions x 3 frames). Animals are drawn here.
+
+
+def urban(i):
+    return kt("rpg_urban", i)
+
+
+def kcrop(sheet, x, y, w, h):
+    """Any rectangle of a Kenney sheet (pixels), for pictures that are not tile aligned (cars)."""
+    if sheet not in _sheets:
+        kt(sheet, 0)
+    im = _sheets[sheet]
+    c = new(w, h)
+    for j in range(h):
+        for i in range(w):
+            r, g, b, a = im.getpixel((x + i, y + j))
+            if a >= 128:
+                c[j][i] = (r, g, b)
+    return c
+
+
+def flip_v(c):
+    return [row[:] for row in reversed(c)]
+
+
+URBAN_INK = {(141, 82, 67): OUTL}       # townspeople get the same dark outline as everything else
+
+# Townspeople: (look name, first tile of the character block or None, colour changes)
+PEOPLE = [
+    ("BOY", 23, {}), ("GIRL", 104, {}), ("BLUE", 185, {}), ("WORKER", 266, {}), ("BALD", 347, {}),
+    ("DARK", 428, {}),
+    ("SARI", 104, {(220, 134, 82): (62, 50, 62), (197, 118, 82): (44, 36, 46),
+                   (194, 80, 77): (66, 163, 121), (165, 66, 64): (54, 144, 105)}),
+    ("NISA", 104, {(220, 134, 82): (244, 160, 190), (197, 118, 82): (214, 128, 160),
+                   (194, 80, 77): (250, 250, 250), (165, 66, 64): (210, 210, 220)}),
+    ("WATI", 104, {(220, 134, 82): (62, 50, 62), (197, 118, 82): (44, 36, 46),
+                   (194, 80, 77): (150, 100, 190), (165, 66, 64): (120, 80, 160)}),
+]
+# One picture, no walking frames (Tiny Dungeon people who stay at their spot)
+STILL_PEOPLE = [("WIZARD", 111), ("GRANNY", 100), ("BEARD", 88), ("LADY", 99)]
+
+
+def person_frames(base, colours):
+    """9 pictures: down, up, left; each idle, step, step. (Right is left mirrored.)"""
+    out = []
+    for col in (1, 2, 0):                   # sheet columns: 0 left, 1 front, 2 back, 3 right
+        for row in range(3):
+            out.append(recolor(recolor(urban(base + col + row * 27), colours), URBAN_INK))
+    return out
+
+
+def chicken(frame):
+    c = new()
+    ellipse(c, 8.5, 10, 4.5, 3.2, (250, 250, 245))
+    disc(c, 5, 6, 2.2, (250, 250, 245))
+    rect(c, 4, 3, 2, 2, (220, 50, 50)), p(c, 5, 8, (220, 50, 50))
+    p(c, 2, 6, (253, 190, 83)), p(c, 3, 6, (253, 190, 83)), p(c, 4, 5, OUTL)
+    rect(c, 12, 7, 2, 3, (230, 230, 225))
+    rect(c, 8, 10, 3, 1, (220, 220, 215))
+    legs = ((7, 9), (6, 10))[frame]
+    for x in legs:
+        rect(c, x, 13, 1, 2, (253, 190, 83))
+    return outline(c, OUTL)
+
+
+def cow(frame):
+    c = new()
+    rect(c, 4, 5, 11, 7, (250, 250, 245))
+    rect(c, 7, 5, 3, 3, (60, 50, 56)), rect(c, 11, 8, 3, 3, (60, 50, 56)), rect(c, 5, 9, 2, 2, (60, 50, 56))
+    rect(c, 0, 4, 5, 5, (250, 250, 245)), rect(c, 0, 7, 4, 2, (250, 180, 180))
+    p(c, 1, 5, OUTL), p(c, 0, 3, (214, 212, 170)), p(c, 4, 3, (214, 212, 170)), rect(c, 14, 5, 1, 4, (60, 50, 56))
+    legs = ((5, 8, 11, 13), (6, 7, 12, 13))[frame]
+    for x in legs:
+        rect(c, x, 12, 1, 3, (250, 250, 245))
+    rect(c, 8, 12, 2, 1, (250, 180, 180))
+    return outline(c, OUTL)
+
+
+def cat(frame):
+    c = new()
+    orange, dark = (245, 160, 70), (210, 120, 50)
+    ellipse(c, 8.5, 11, 4.5, 2.5, orange)
+    disc(c, 4, 8, 2.6, orange)
+    p(c, 2, 5, orange), p(c, 5, 5, orange), p(c, 3, 8, OUTL), p(c, 5, 8, OUTL)
+    for x in (8, 11):
+        p(c, x, 10, dark)
+    rect(c, 13, 6, 1, 4, orange), p(c, 14, 5, orange)
+    legs = ((6, 11), (7, 10))[frame]
+    for x in legs:
+        rect(c, x, 13, 1, 2, orange)
+    return outline(c, OUTL)
+
+
+def duck(frame):
+    c = new()
+    y = 9 + frame
+    ellipse(c, 8.5, y, 4.5, 2.5, (150, 110, 80))
+    rect(c, 6, y - 1, 5, 1, (220, 220, 210))
+    disc(c, 5, y - 4, 2.2, (40, 130, 70))
+    p(c, 2, y - 4, (253, 190, 83)), p(c, 3, y - 4, (253, 190, 83)), p(c, 4, y - 5, OUTL)
+    rect(c, 5, y - 2, 2, 1, (250, 250, 250))
+    rect(c, 12, y - 2, 2, 2, (120, 86, 60))
+    c = outline(c, OUTL)
+    rect(c, 3, y + 3, 11, 1, (217, 247, 255))         # ripple on the water
+    return c
+
+
+ANIMALS = [("CHICKEN", chicken), ("COW", cow), ("CAT", cat), ("DUCK", duck)]
+
+CARS = [   # name, sheet rectangle: wide pictures drive down (front), narrow ones up (back)
+    ("TAXI_DOWN", (244, 234, 24, 22)), ("TAXI_UP", (272, 235, 16, 21)),
+    ("CAR_DOWN", (245, 266, 22, 22)), ("CAR_UP", (272, 267, 16, 21)),
+]
+
+
+def lamp():
+    """16x32 street lamp: head (Urban 164) over a pole (191)."""
+    c = new(16, 32)
+    paste(c, urban(164), 0, 0)
+    paste(c, urban(191), 0, 16)
+    return c
+
+
+def town_building(rows, over, wins, extra=None):
+    """A shop house from Urban wall pieces with doors and windows laid over them."""
+    c = build(rows, urban)
+    for x, y, i in over:
+        paste(c, urban(i), x * 16, y * 16)
+    for x, y in wins:                        # window glass: centre of the window tile
+        for j in range(4, 12):
+            for i in range(4, 12):
+                col = c[y * 16 + j][x * 16 + i]
+                if col is not None and col[2] > 200 and col[0] > 150:
+                    c[y * 16 + j][x * 16 + i] = GLASS_T
+    if extra:
+        extra(c)
+    return c, [(x * 16 + 8, y * 16 + 8) for x, y in wins]
+
+
+def beringin():
+    """48x48 banyan tree of the alun-alun: wide dark crown, hanging roots, fenced trunk."""
+    c = new(48, 48)
+    for cx, cy, r in ((24, 16, 15), (12, 20, 10), (36, 20, 10), (18, 9, 9), (31, 9, 9)):
+        disc(c, cx, cy, r, (52, 128, 60))
+    for cx, cy, r in ((20, 11, 6), (32, 13, 5), (12, 18, 4)):
+        disc(c, cx, cy, r, (80, 160, 76))
+    for x in range(8, 41, 3):                      # hanging roots
+        rect(c, x, 26, 1, 4 + (x * 7) % 9, (101, 70, 52))
+    rect(c, 20, 28, 8, 14, (118, 80, 58)), rect(c, 21, 28, 2, 14, (150, 104, 74))
+    for x in range(12, 37, 4):                     # little fence around the trunk
+        rect(c, x, 38, 2, 7, (250, 250, 245))
+    rect(c, 12, 40, 26, 1, (250, 250, 245)), rect(c, 12, 43, 26, 1, (250, 250, 245))
+    return outline(c, OUTL)
+
+
+def mosque():
+    """64x48 masjid: white walls, green roof, dome with a crescent."""
+    c, wins = building([[48, 49, 49, 50], [60, 61, 61, 62], [88, 76, 90, 88]])
+    green = {(90, 105, 136): (40, 120, 70), (139, 155, 180): (60, 160, 90), (192, 203, 220): (120, 200, 130),
+             (38, 43, 68): (30, 80, 50)}
+    for y in range(32):
+        for x in range(64):
+            if c[y][x] in green:
+                c[y][x] = green[c[y][x]]
+    layer = new(64, 20)
+    ellipse(layer, 32, 14, 9, 9, (60, 160, 90)), ellipse(layer, 29, 11, 3, 3, (120, 200, 130))
+    rect(layer, 31, 1, 2, 4, (253, 190, 83)), p(layer, 33, 1, (253, 190, 83))
+    layer = outline(layer, OUTL)
+    paste(c, [row for row in layer[:14]], 0, 0)
+    return c, wins
+
+
+def kenney_town_pix():
+    out = [("ROAD", urban(460)), ("ROAD_DASH", urban(462)), ("ROAD_EDGE_L", urban(461)),
+           ("ROAD_EDGE_R", urban(463)), ("ROAD_EDGE_T", urban(406)), ("ROAD_EDGE_B", flip_v(urban(406))),
+           ("ZEBRA_V", urban(432)), ("ZEBRA_H", urban(434)), ("PAVEMENT", urban(36)),
+           ("LAMP", lamp()), ("BENCH", urban(250)), ("HYDRANT", urban(278)), ("TRASH", urban(279)),
+           ("POSTBOX", urban(305)), ("HEDGE", urban(331)), ("TRAFFIC", urban(408)), ("ROADSIGN", urban(167)),
+           ("FRUIT_STALL", urban(276)), ("VEG_STALL", urban(277)), ("BERINGIN", beringin())]
+    for name, base, colours in PEOPLE:
+        out += [(f"PERSON_{name}_{k}", f) for k, f in enumerate(person_frames(base, colours))]
+    out += [(f"PERSON_{name}_0", dungeon(i)) for name, i in STILL_PEOPLE]
+    for name, fn in ANIMALS:
+        out += [(f"ANIMAL_{name}_0", fn(0)), (f"ANIMAL_{name}_1", fn(1))]
+    out += [(name, kcrop("rpg_urban", *r)) for name, r in CARS]
+    return out
+
+
+def kenney_town_buildings():
+    def board(icon):
+        return lambda c: sign(c, len(c[0]) // 2, 8, icon)
+    return [
+        ("RUKO_RED",) + town_building([[17, 18, 22], [44, 45, 49], [98, 99, 103]],
+                                      [(0, 1, 389), (2, 1, 389), (1, 2, 283)], [(0, 1), (2, 1)], board(sign_tools)),
+        ("RUKO_ORANGE",) + town_building([[124, 125, 129], [151, 152, 156], [205, 206, 210]],
+                                         [(0, 1, 363), (2, 1, 363), (1, 2, 256)], [(0, 1), (2, 1)], board(sign_cross)),
+        ("TOKO",) + town_building([[17, 18, 22], [44, 45, 49], [98, 99, 103]],
+                                  [(0, 1, 390), (1, 1, 390), (2, 1, 390), (0, 2, 359), (1, 2, 360), (2, 2, 361)],
+                                  [(0, 1), (1, 1), (2, 1)], board(sign_saw)),
+        ("MINIMARKET",) + town_building([[124, 125, 126, 129], [151, 152, 153, 156], [205, 206, 207, 210]],
+                                        [(0, 1, 390), (3, 1, 390), (0, 2, 386), (1, 2, 387), (2, 2, 388), (3, 2, 256)],
+                                        [(0, 1), (3, 1)], board(sign_sprout)),
+        ("MOSQUE",) + mosque(),
+    ]
+
+
 # ---------------------------------------------------------------- output
 
 def bag_icon():
@@ -884,7 +1093,7 @@ def crop_style(c):
     return outline(c, OUTL)
 
 
-BUILDINGS = kenney_buildings()
+BUILDINGS = kenney_buildings() + kenney_town_buildings()
 PIX = [
     ("FIELD", field()), ("TILLED", tilled(TILL, TILL_D, TILL_L)), ("TILLED_WET", tilled(WET, WET_D, WET_L)),
     ("STALL", kenney_style(stall())), ("BIN", kenney_style(shipping_bin())),
@@ -893,8 +1102,9 @@ PIX = [
     ("CHILI2", crop_style(chili(2))), ("CHILI3", crop_style(chili(3))), ("CORN2", crop_style(corn(2))),
     ("CORN3", crop_style(corn(3))), ("TOMATO2", crop_style(tomato(2))), ("TOMATO3", crop_style(tomato(3))),
     ("MELON2", crop_style(melon(2))), ("MELON3", crop_style(melon(3))),
-] + kenney_pix() + [(n, c) for n, c, _ in BUILDINGS]
+] + kenney_pix() + kenney_town_pix() + [(n, c) for n, c, _ in BUILDINGS]
 PIX_WINDOWS = {n: w for n, _, w in BUILDINGS}
+LOOKS = [n for n, _, _ in PEOPLE] + [n for n, _ in STILL_PEOPLE]
 
 IMG = [
     ("PLAYER_DOWN0", player(FRONT, LEGS_A)), ("PLAYER_DOWN1", player(FRONT, LEGS_B)),
@@ -927,6 +1137,13 @@ def write_c():
          "", "typedef enum {"]
     h += [f"    FARM_PIX_{n}," for n, _ in PIX] + ["    FARM_PIX_COUNT,", "} farm_pix_id_t;", "", "typedef enum {"]
     h += [f"    FARM_IMG_{n}," for n, _ in IMG] + ["    FARM_IMG_APP_ICON,", "    FARM_IMG_COUNT,", "} farm_img_id_t;", "",
+          "// People: first picture of each look; walking looks have 9 (down, up, left x idle, step, step)",
+          "typedef enum {"] + [f"    FARM_LOOK_{n}," for n in LOOKS] + ["    FARM_LOOK_COUNT,", "} farm_look_t;", "",
+          "typedef struct {", "    uint16_t first;     // farm_pix_id_t", "    uint8_t walks;      // 1 = 9 walking frames, 0 = one picture", "} farm_look_info_t;", "",
+          "// Animals: FARM_PIX_ANIMAL_<NAME>_0 / _1 (facing left, two frames)",
+          "typedef enum {"] + [f"    FARM_ANIMAL_{n}," for n, _ in ANIMALS] + ["    FARM_ANIMAL_COUNT,", "} farm_animal_t;", "",
+          "extern const farm_look_info_t farm_looks[FARM_LOOK_COUNT];",
+          "extern const farm_pix_id_t farm_animal_pix[FARM_ANIMAL_COUNT];",
           "extern const farm_pix_t farm_pix[FARM_PIX_COUNT];",
           "extern const lv_image_dsc_t farm_img[FARM_IMG_COUNT];     // ARGB8888, 2x (app icon: 3x)", ""]
     c = ["/*", " * Farm game pixel art, generated by tools/make_farm_art.py - do not edit.", " */",
@@ -939,9 +1156,21 @@ def write_c():
             c.append("    " + ", ".join(f"0x{v:04X}" for v in vals[i:i + 16]) + ",")
         c.append("};")
     c.append("")
+    c.append("const farm_look_info_t farm_looks[FARM_LOOK_COUNT] = {")
+    walkers = [n for n, _, _ in PEOPLE]
+    for n in LOOKS:
+        c.append(f"    [FARM_LOOK_{n}] = {{ FARM_PIX_PERSON_{n}_0, {1 if n in walkers else 0} }},")
+    c.append("};")
+    c.append("")
+    c.append("const farm_pix_id_t farm_animal_pix[FARM_ANIMAL_COUNT] = {")
+    for n, _ in ANIMALS:
+        c.append(f"    [FARM_ANIMAL_{n}] = FARM_PIX_ANIMAL_{n}_0,")
+    c.append("};")
+    c.append("")
     c.append("const farm_pix_t farm_pix[FARM_PIX_COUNT] = {")
     for name, pic in PIX:
         w, hh = size(pic)
+        assert w < 256 and hh < 256, name
         wins = (list(sum(PIX_WINDOWS.get(name, []), ())) + [-1] * 4)[:4]
         c.append(f"    [FARM_PIX_{name}] = {{ {w}, {hh}, pix_{name.lower()}, {{ {', '.join(map(str, wins))} }} }},")
     c.append("};")

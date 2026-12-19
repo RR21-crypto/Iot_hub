@@ -59,7 +59,7 @@ static const char *TAG = "farm";
 #define DROP_H          12
 #define DROP_DX         (-2)                // movement per loop tick
 #define DROP_DY         11
-#define PUSH_MAX_PX     2048                // bigger dirty rectangles go through LVGL
+#define PUSH_MAX_PX     4096                // bigger dirty rectangles go through LVGL
 #define JOY_ZONE        200                 // touch area for the floating stick (bottom-left of the map)
 #define JOY_SIZE        120                 // ring diameter
 #define JOY_KNOB        56
@@ -81,7 +81,7 @@ static const char *TAG = "farm";
 
 typedef enum { TOOL_AUTO, TOOL_HOE, TOOL_CAN, TOOL_SEEDS, TOOL_BASKET, TOOL_COUNT } tool_t;
 typedef enum { DIR_DOWN, DIR_UP, DIR_RIGHT, DIR_LEFT } dir_t;
-typedef enum { ACT_NONE, ACT_FIELD, ACT_BIN, ACT_STALL, ACT_MAIL, ACT_HOUSE, ACT_WATER, ACT_BUILDING, ACT_EXIT } act_t;
+typedef enum { ACT_NONE, ACT_FIELD, ACT_BIN, ACT_STALL, ACT_MAIL, ACT_HOUSE, ACT_WATER, ACT_BUILDING, ACT_EXIT, ACT_TALK } act_t;
 
 static farm_state_t st;
 static bool dirty;
@@ -146,9 +146,43 @@ static int pend_exit;                      // exit_side_t for ACT_EXIT
 // World
 static int area = AREA_FARM;               // area_id_t on screen
 #define GLOW_MAX 16
+#define ROAD_CHARS  "a|[]^_zq"      // asphalt pieces, in the order of the road[] pictures
 static int16_t glow_xy[GLOW_MAX][2];       // lit window centres in this area (map px)
 static int glow_n;
 
+// People, animals and cars of the area on screen (see "people, animals and cars")
+#define ACTOR_MAX       16
+#define CAR_SPEED       3
+#define TALKING         0xFFFF              // wait value: stands still while the dialog is open
+
+typedef enum { AK_PERSON, AK_ANIMAL, AK_CAR } actor_kind_t;
+
+typedef struct {
+    const area_npc_t *def;                  // NULL for cars
+    uint8_t kind;                           // actor_kind_t
+    bool on;                                // cars: on the road
+    int16_t x, y;                           // people, animals: their 32x32 tile box; cars: picture top-left
+    int8_t gx, gy;                          // tile it stands on or walks to
+    int8_t vx, vy;                          // px per tick
+    uint8_t steps;                          // ticks left in this step
+    uint16_t wait;                          // ticks before the next step (cars: before driving in)
+    uint8_t dir;                            // dir_t
+    bool flip;                              // facing right (pictures face left)
+    uint8_t frame, walked, lane, talks;
+    farm_pix_id_t pix;
+    int16_t sx, sy, sw, sh;                 // box drawn last time (sw = 0: nothing)
+    bool dirty;
+} actor_t;
+
+static actor_t actors[ACTOR_MAX];
+static int actor_n;
+static int talk_actor = -1;                 // who the farmer walks to / talks to
+static lv_obj_t *dlg;                       // dialog box
+static uint8_t portrait_px[16 * 16 * 4];
+static lv_image_dsc_t portrait_dsc;
+
+static void actors_load(void);
+static void actors_mark_drawn(void);
 static void hud_refresh(void);
 static void panel_close(void);
 static void open_shop(void);
@@ -161,6 +195,9 @@ static void set_hidden(lv_obj_t *obj, bool hidden);
 static void tools_refresh(void);
 static void tool_row_close(void);
 static void bag_create(void);
+static void dialog_close(void);
+static int actor_at(int tx, int ty);
+static lv_obj_t *plain_obj(lv_obj_t *parent, int x, int y, int w, int h);
 
 /* ======================================================================== save / load */
 
@@ -225,7 +262,7 @@ static bool walkable(int tx, int ty)
         return false;   // top row: the farmer's head would be hidden under the HUD
     }
     char c = map_at(tx, ty);
-    return c && strchr(".pf#sr=", c) != NULL;
+    return c && strchr(".pf#sr=k" ROAD_CHARS, c) != NULL;
 }
 
 static bool raining(void)
@@ -325,6 +362,12 @@ static void put_auto(int tx, int ty, farm_pix_id_t base, const char *set, int sp
 }
 
 #define SET_DIRT    "pRO"           // rocks and ore sit on bare earth
+#define PROP_CHARS  "lnyuxeLGPV"    // street furniture: stands on pavement when next to it
+
+static bool near_pavement(int tx, int ty)
+{
+    return map_at(tx - 1, ty) == 'k' || map_at(tx + 1, ty) == 'k' || map_at(tx, ty - 1) == 'k' || map_at(tx, ty + 1) == 'k';
+}
 #define SET_SAND    "sw="
 #define SET_WATER   "w="
 
@@ -359,6 +402,12 @@ static void draw_ground(int tx, int ty)
         }
     } else if (c == 'r') {
         put_pix(px, py, FARM_PIX_COBBLE);
+    } else if (c && strchr(ROAD_CHARS, c)) {
+        static const farm_pix_id_t road[] = { FARM_PIX_ROAD, FARM_PIX_ROAD_DASH, FARM_PIX_ROAD_EDGE_L,
+            FARM_PIX_ROAD_EDGE_R, FARM_PIX_ROAD_EDGE_T, FARM_PIX_ROAD_EDGE_B, FARM_PIX_ZEBRA_V, FARM_PIX_ZEBRA_H };
+        put_pix(px, py, road[strchr(ROAD_CHARS, c) - ROAD_CHARS]);
+    } else if (c == 'k' || (c && strchr(PROP_CHARS, c) && near_pavement(tx, ty))) {
+        put_pix(px, py, FARM_PIX_PAVEMENT);
     } else if (c == 'f') {
         put_pix(px, py, FARM_PIX_FLOWERS);
     } else {
@@ -452,6 +501,16 @@ static void draw_object(int tx, int ty)
     case 'o': id = FARM_PIX_BARREL; break;
     case 'c': id = FARM_PIX_CART; break;
     case 'B': id = FARM_PIX_BIN; break;
+    case 'l': put_pix(px, py - TILE, FARM_PIX_LAMP); break;       // the lamp head hangs over the tile above
+    case 'n': id = FARM_PIX_BENCH; break;
+    case 'y': id = FARM_PIX_HYDRANT; break;
+    case 'u': id = FARM_PIX_TRASH; break;
+    case 'x': id = FARM_PIX_POSTBOX; break;
+    case 'e': id = FARM_PIX_HEDGE; break;
+    case 'L': id = FARM_PIX_TRAFFIC; break;
+    case 'G': id = FARM_PIX_ROADSIGN; break;
+    case 'P': id = FARM_PIX_FRUIT_STALL; break;
+    case 'V': id = FARM_PIX_VEG_STALL; break;
     case 'M': id = st.mail_unread ? FARM_PIX_MAILBOX_FLAG : FARM_PIX_MAILBOX; break;
     default: break;
     }
@@ -573,6 +632,8 @@ static void drop_draw(int x, int y, int cx0, int cy0, int cx1, int cy1)
     }
 }
 
+static void actors_draw_in(int x0, int y0, int w, int h);
+
 static void drops_draw_in(int x0, int y0, int w, int h)
 {
     if (!rain_shown) {
@@ -590,6 +651,7 @@ static void present(int x0, int y0, int w, int h)
     if (!clip_rect(&x0, &y0, &w, &h)) {
         return;
     }
+    actors_draw_in(x0, y0, w, h);
     drops_draw_in(x0, y0, w, h);
     lv_area_t a;
     lv_obj_get_coords(canvas, &a);
@@ -677,6 +739,7 @@ static void draw_all(void)
         }
     }
     present(0, 0, MAP_W, MAP_H);
+    actors_mark_drawn();
 }
 
 static uint8_t plot_visual(int i)
@@ -821,6 +884,7 @@ static void rain_step(void)
         ox[i] = drop_x[i];
         oy[i] = drop_y[i];
         compose(ox[i], oy[i], DROP_W, DROP_H);
+        actors_draw_in(ox[i], oy[i], DROP_W, DROP_H);
     }
     for (int i = 0; i < RAIN_DROPS; i++) {        // 2. move
         drop_x[i] += DROP_DX;
@@ -919,6 +983,11 @@ static bool plot_useful(int tx, int ty)
 static act_t a_target(int *tx, int *ty)
 {
     int fx = pl_tx + dir_dx[pl_dir], fy = pl_ty + dir_dy[pl_dir];
+    if (actor_at(fx, fy) >= 0) {
+        *tx = fx;
+        *ty = fy;
+        return ACT_TALK;
+    }
     act_t act = act_for(map_at(fx, fy));
     bool here = map_at(pl_tx, pl_ty) == '#';
     if (act == ACT_FIELD && here && !plot_useful(fx, fy) && plot_useful(pl_tx, pl_ty)) {
@@ -1177,7 +1246,7 @@ static bool at_exit(int side)
     case EXIT_DOWN:  return pl_y >= MAP_H - 32 && walkable(fx, MAP_ROWS - 1);
     case EXIT_UP: {   // the top row is never walked on: leave from row 1 below a road gap
         char c = map_at(fx, 0);
-        return pl_y <= TILE - 18 && c && strchr(".pfsr", c);
+        return pl_y <= TILE - 18 && c && strchr(".pfsrk" ROAD_CHARS, c);
     }
     default:         return false;
     }
@@ -1218,6 +1287,8 @@ static void area_go(int side)
     pl_fx = pl_fy = 0;
     pl_tx = (pl_x + 16) / TILE;
     pl_ty = (pl_y + 25) / TILE;
+    dialog_close();
+    actors_load();
     draw_all();
     if (area == AREA_FARM) {
         refresh_plots(true);
@@ -1392,6 +1463,7 @@ static void joy_event(lv_event_t *e)
 
     if (code == LV_EVENT_PRESSED) {
         tool_row_close();
+        dialog_close();
         joy_cx = x;
         joy_cy = y;
         joy_active = false;
@@ -1455,6 +1527,9 @@ static void a_clicked(lv_event_t *e)
     if (act == ACT_NONE) {
         say("Nothing here");
         return;
+    }
+    if (act == ACT_TALK) {
+        talk_actor = actor_at(pend_tx, pend_ty);
     }
     pending = act;
     do_action();
@@ -1533,6 +1608,493 @@ static void controls_show(void)
                    MAP_H - BAG_SIZE - (joystick_on ? BTN_A_SIZE + 22 : 10));
     tool_row_close();
     player_place();
+}
+
+
+/* ======================================================================== people, animals and cars */
+
+/*
+ * Actors are drawn into canvas_buf like the rain (through the light tables, so they get dark at
+ * night) and their small dirty rectangles go straight to the panel: an LVGL object each would
+ * cost ~1.5 ms per frame per actor.
+ */
+
+static farm_pix_id_t actor_pix(const actor_t *a)
+{
+    if (a->kind == AK_CAR) {
+        return a->pix;
+    }
+    if (a->kind == AK_ANIMAL) {
+        return (farm_pix_id_t)(farm_animal_pix[a->def->look] + (a->frame & 1));
+    }
+    const farm_look_info_t *l = &farm_looks[a->def->look];
+    if (!l->walks) {
+        return (farm_pix_id_t)l->first;
+    }
+    int d = a->dir == DIR_DOWN ? 0 : a->dir == DIR_UP ? 1 : 2;
+    return (farm_pix_id_t)(l->first + d * 3 + a->frame);
+}
+
+static void actor_box(const actor_t *a, int *x, int *y, int *w, int *h)
+{
+    const farm_pix_t *p = &farm_pix[a->pix];
+    *w = p->w * 2;
+    *h = p->h * 2;
+    if (a->kind == AK_CAR) {
+        *x = a->x;
+        *y = a->y;
+    } else {
+        *x = a->x + (TILE - *w) / 2;
+        *y = a->y + TILE - 2 - *h;
+    }
+}
+
+// Draw a picture 2x into canvas_buf through the light tables, clipped to a rectangle
+static void put_sprite(int px, int py, farm_pix_id_t id, bool flip, int cx0, int cy0, int cx1, int cy1)
+{
+    const farm_pix_t *p = &farm_pix[id];
+    for (int y = 0; y < p->h; y++) {
+        for (int dyy = 0; dyy < 2; dyy++) {
+            int dy = py + y * 2 + dyy;
+            if (dy < cy0 || dy >= cy1) {
+                continue;
+            }
+            const uint16_t *row = p->px + y * p->w;
+            uint16_t *line = canvas_buf + dy * MAP_W;
+            for (int x = 0; x < p->w; x++) {
+                uint16_t v = row[flip ? p->w - 1 - x : x];
+                if (v == FARM_KEY) {
+                    continue;
+                }
+                uint16_t c = lut_r[v >> 11] | lut_g[(v >> 5) & 63] | lut_b[v & 31];
+                int dx = px + x * 2;
+                if (dx >= cx0 && dx < cx1) {
+                    line[dx] = c;
+                }
+                if (dx + 1 >= cx0 && dx + 1 < cx1) {
+                    line[dx + 1] = c;
+                }
+            }
+        }
+    }
+}
+
+// Draw every actor that touches this rectangle, back to front
+static void actors_draw_in(int x0, int y0, int w, int h)
+{
+    if (!clip_rect(&x0, &y0, &w, &h)) {
+        return;
+    }
+    int order[ACTOR_MAX], bottom[ACTOR_MAX], n = 0;
+    for (int i = 0; i < actor_n; i++) {
+        actor_t *a = &actors[i];
+        if (a->kind == AK_CAR && !a->on) {
+            continue;
+        }
+        int bx, by, bw, bh;
+        actor_box(a, &bx, &by, &bw, &bh);
+        if (bx >= x0 + w || by >= y0 + h || bx + bw <= x0 || by + bh <= y0) {
+            continue;
+        }
+        int k = n++;
+        while (k > 0 && bottom[k - 1] > by + bh) {      // insertion sort by the bottom edge
+            order[k] = order[k - 1];
+            bottom[k] = bottom[k - 1];
+            k--;
+        }
+        order[k] = i;
+        bottom[k] = by + bh;
+    }
+    for (int k = 0; k < n; k++) {
+        actor_t *a = &actors[order[k]];
+        int bx, by, bw, bh;
+        actor_box(a, &bx, &by, &bw, &bh);
+        put_sprite(bx, by, a->pix, a->flip, x0, y0, x0 + w, y0 + h);
+    }
+}
+
+// Show an actor that moved or changed: old place + new place as one rectangle, straight to the panel
+static void actor_show(actor_t *a)
+{
+    int x, y, w, h;
+    bool visible = a->kind != AK_CAR || a->on;
+    if (visible) {
+        actor_box(a, &x, &y, &w, &h);
+    } else {
+        x = y = w = h = 0;
+    }
+    int ux = x, uy = y, uw = w, uh = h;
+    if (a->sw) {
+        if (!visible) {
+            ux = a->sx, uy = a->sy, uw = a->sw, uh = a->sh;
+        } else {
+            int x1 = LV_MAX(x + w, a->sx + a->sw), y1 = LV_MAX(y + h, a->sy + a->sh);
+            ux = LV_MIN(x, a->sx);
+            uy = LV_MIN(y, a->sy);
+            uw = x1 - ux;
+            uh = y1 - uy;
+        }
+    }
+    a->sx = (int16_t)x, a->sy = (int16_t)y, a->sw = (int16_t)w, a->sh = (int16_t)h;
+    if (!clip_rect(&ux, &uy, &uw, &uh)) {
+        return;
+    }
+    compose(ux, uy, uw, uh);
+    actors_draw_in(ux, uy, uw, uh);
+    drops_draw_in(ux, uy, uw, uh);
+    push_rect(ux, uy, uw, uh);
+}
+
+static int actor_tile_x(const actor_t *a)
+{
+    return (a->x + TILE / 2) / TILE;
+}
+
+static int actor_tile_y(const actor_t *a)
+{
+    return (a->y + TILE / 2) / TILE;
+}
+
+// Person or animal standing on (or stepping onto) a tile, -1 = none
+static int actor_at(int tx, int ty)
+{
+    for (int i = 0; i < actor_n; i++) {
+        const actor_t *a = &actors[i];
+        if (a->kind != AK_CAR && ((actor_tile_x(a) == tx && actor_tile_y(a) == ty) || (a->gx == tx && a->gy == ty))) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static bool actor_can_go(const actor_t *a, int tx, int ty)
+{
+    char c = map_at(tx, ty);
+    bool duck = a->kind == AK_ANIMAL && a->def->look == FARM_ANIMAL_DUCK;
+    if (duck ? c != 'w' : (!walkable(tx, ty) || c == '#')) {
+        return false;
+    }
+    if (abs(tx - a->def->tx) > a->def->range || abs(ty - a->def->ty) > a->def->range) {
+        return false;
+    }
+    if (tx == pl_tx && ty == pl_ty) {
+        return false;
+    }
+    for (int i = 0; i < actor_n; i++) {
+        if (&actors[i] != a && actors[i].kind != AK_CAR && actors[i].gx == tx && actors[i].gy == ty) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void walker_step(actor_t *a)
+{
+    if (a->steps) {
+        a->x += a->vx;
+        a->y += a->vy;
+        a->steps--;
+        if (++a->walked >= 8) {             // next walking frame every 8 px
+            a->walked = 0;
+            a->frame = a->kind == AK_ANIMAL ? a->frame ^ 1 : (a->frame == 1 ? 2 : 1);
+        }
+        if (!a->steps) {
+            a->frame = 0;
+            a->wait = a->wait == TALKING ? TALKING : (uint16_t)lv_rand(40, 220);
+        }
+        a->dirty = true;
+        return;
+    }
+    if (a->wait) {
+        if (a->wait != TALKING) {
+            a->wait--;
+        }
+        if (a->kind == AK_ANIMAL && a->def->look == FARM_ANIMAL_DUCK && a->wait % 24 == 0) {
+            a->frame ^= 1;                  // ducks bob on the water
+            a->dirty = true;
+        }
+        return;
+    }
+    if (a->def->range == 0) {               // stays put, looks around now and then
+        static const uint8_t looks[] = { DIR_DOWN, DIR_DOWN, DIR_LEFT, DIR_RIGHT };
+        a->dir = looks[lv_rand(0, 3)];
+        a->flip = a->dir == DIR_RIGHT;
+        a->wait = (uint16_t)lv_rand(150, 400);
+        a->dirty = true;
+        return;
+    }
+    int d0 = (int)lv_rand(0, 3);
+    for (int k = 0; k < 4; k++) {
+        int d = (d0 + k) & 3;
+        int nx = a->gx + dir_dx[d], ny = a->gy + dir_dy[d];
+        if (actor_can_go(a, nx, ny)) {
+            a->gx = (int8_t)nx;
+            a->gy = (int8_t)ny;
+            a->vx = (int8_t)dir_dx[d];
+            a->vy = (int8_t)dir_dy[d];
+            a->steps = TILE;
+            a->dir = (uint8_t)d;
+            if (d == DIR_LEFT || d == DIR_RIGHT) {
+                a->flip = d == DIR_RIGHT;
+            }
+            a->frame = a->kind == AK_ANIMAL ? 1 : 1;
+            a->dirty = true;
+            return;
+        }
+    }
+    a->wait = 60;
+}
+
+// Something in front of a car (farmer, person, animal) within a short distance?
+static bool car_blocked(const actor_t *car, int w, int h)
+{
+    bool down = car->lane == 0;
+    int front = down ? car->y + h : car->y;
+    int fx0 = pl_x + 8, fx1 = pl_x + 24, fy0 = pl_y + 16, fy1 = pl_y + 32;     // the farmer's feet
+    for (int i = -1; i < actor_n; i++) {
+        if (i >= 0) {
+            const actor_t *o = &actors[i];
+            if (o->kind == AK_CAR) {
+                continue;
+            }
+            fx0 = o->x + 6, fx1 = o->x + 26, fy0 = o->y + 12, fy1 = o->y + 32;
+        }
+        if (fx1 <= car->x - 2 || fx0 >= car->x + w + 2) {
+            continue;
+        }
+        if (down ? (fy1 > front - 6 && fy0 < front + 26) : (fy0 < front + 6 && fy1 > front - 26)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void car_step(actor_t *a)
+{
+    const area_t *ar = world_area(area);
+    if (!a->on) {
+        if (a->wait && --a->wait) {
+            return;
+        }
+        bool down = a->lane == 0;                   // wide pictures drive down, narrow ones up
+        static const farm_pix_id_t downs[] = { FARM_PIX_TAXI_DOWN, FARM_PIX_CAR_DOWN };
+        static const farm_pix_id_t ups[] = { FARM_PIX_TAXI_UP, FARM_PIX_CAR_UP };
+        a->pix = (down ? downs : ups)[lv_rand(0, 1)];
+        int w = farm_pix[a->pix].w * 2, h = farm_pix[a->pix].h * 2;
+        a->x = (int16_t)(ar->car_lane[a->lane] - w / 2);
+        a->y = (int16_t)(down ? -h : MAP_H);
+        a->on = true;
+        a->dirty = true;
+        return;
+    }
+    int w = farm_pix[a->pix].w * 2, h = farm_pix[a->pix].h * 2;
+    if (car_blocked(a, w, h)) {
+        return;                                     // waits for whoever is in the way
+    }
+    a->y += a->lane == 0 ? CAR_SPEED : -CAR_SPEED;
+    if (a->y > MAP_H || a->y + h < 0) {             // drove off: another one comes later
+        a->on = false;
+        a->wait = (uint16_t)lv_rand(60, 400);
+    }
+    a->dirty = true;
+}
+
+static void actors_tick(void)
+{
+    bool any = false;
+    for (int i = 0; i < actor_n; i++) {
+        actor_t *a = &actors[i];
+        if (a->kind == AK_CAR) {
+            car_step(a);
+        } else {
+            walker_step(a);
+        }
+        if (a->dirty) {
+            a->pix = actor_pix(a);
+            any = true;
+        }
+    }
+    if (!any) {
+        return;
+    }
+    if (!rain_shown) {
+        lv_obj_update_layout(map_box);              // up-to-date positions for ui_over() (rain does it too)
+    }
+    for (int i = 0; i < actor_n; i++) {
+        if (actors[i].dirty) {
+            actors[i].dirty = false;
+            actor_show(&actors[i]);
+        }
+    }
+}
+
+// The people, animals and car lanes of the area on screen (call before drawing it)
+static void actors_load(void)
+{
+    const area_t *ar = world_area(area);
+    actor_n = 0;
+    talk_actor = -1;
+    for (int i = 0; i < ar->npc_count && actor_n < ACTOR_MAX; i++) {
+        const area_npc_t *n = &ar->npcs[i];
+        actor_t *a = &actors[actor_n++];
+        memset(a, 0, sizeof(*a));
+        a->def = n;
+        a->kind = n->kind == NPC_ANIMAL ? AK_ANIMAL : AK_PERSON;
+        a->gx = (int8_t)n->tx;
+        a->gy = (int8_t)n->ty;
+        a->x = (int16_t)(n->tx * TILE);
+        a->y = (int16_t)(n->ty * TILE);
+        a->dir = DIR_DOWN;
+        a->flip = (n->tx + n->ty) & 1;
+        a->wait = (uint16_t)lv_rand(10, 150);
+        a->pix = actor_pix(a);
+    }
+    for (int l = 0; l < 2 && actor_n < ACTOR_MAX; l++) {
+        if (ar->car_lane[l]) {
+            actor_t *a = &actors[actor_n++];
+            memset(a, 0, sizeof(*a));
+            a->kind = AK_CAR;
+            a->lane = (uint8_t)l;
+            a->pix = FARM_PIX_TAXI_DOWN;
+            a->wait = (uint16_t)lv_rand(20, 200);
+        }
+    }
+}
+
+// After a full redraw: remember where every actor is on screen
+static void actors_mark_drawn(void)
+{
+    for (int i = 0; i < actor_n; i++) {
+        actor_t *a = &actors[i];
+        if (a->kind == AK_CAR && !a->on) {
+            a->sw = 0;
+            continue;
+        }
+        int x, y, w, h;
+        actor_box(a, &x, &y, &w, &h);
+        a->sx = (int16_t)x, a->sy = (int16_t)y, a->sw = (int16_t)w, a->sh = (int16_t)h;
+    }
+}
+
+/* ---- dialog box with a portrait */
+
+static void dialog_close(void)
+{
+    if (dlg) {
+        lv_obj_delete_async(dlg);
+        dlg = NULL;
+    }
+    if (talk_actor >= 0 && talk_actor < actor_n && actors[talk_actor].wait == TALKING) {
+        actors[talk_actor].wait = 90;               // stays a moment, then walks on
+    }
+    talk_actor = -1;
+}
+
+static void dialog_clicked(lv_event_t *e)
+{
+    dialog_close();
+}
+
+// Line number `k` (wrapping) of a '|' separated list
+static void nth_line(const char *lines, int k, char *out, size_t size)
+{
+    int count = 1;
+    for (const char *c = lines; *c; c++) {
+        count += *c == '|';
+    }
+    k %= count;
+    const char *start = lines;
+    while (k-- > 0) {
+        start = strchr(start, '|') + 1;
+    }
+    const char *end = strchr(start, '|');
+    size_t len = end ? (size_t)(end - start) : strlen(start);
+    len = LV_MIN(len, size - 1);
+    memcpy(out, start, len);
+    out[len] = 0;
+}
+
+static void dialog_open(actor_t *a)
+{
+    dialog_close();
+    // portrait: the front picture, 16x16 ARGB8888 shown 5x without smoothing
+    const farm_pix_t *p = &farm_pix[farm_looks[a->def->look].first];
+    for (int i = 0; i < 16 * 16; i++) {
+        uint16_t v = i < p->w * p->h ? p->px[i] : FARM_KEY;
+        uint8_t *d = portrait_px + i * 4;
+        if (v == FARM_KEY) {
+            d[0] = d[1] = d[2] = d[3] = 0;
+        } else {
+            d[0] = (uint8_t)((v & 31) << 3);
+            d[1] = (uint8_t)(((v >> 5) & 63) << 2);
+            d[2] = (uint8_t)((v >> 11) << 3);
+            d[3] = 255;
+        }
+    }
+    portrait_dsc = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
+        .w = 16, .h = 16, .stride = 16 * 4 }, .data_size = sizeof(portrait_px), .data = portrait_px };
+
+    dlg = lv_obj_create(map_box);
+    lv_obj_remove_style_all(dlg);
+    lv_obj_set_size(dlg, MAP_W - 16, 112);
+    lv_obj_set_pos(dlg, 8, MAP_H - 120);
+    lv_obj_set_style_bg_color(dlg, lv_color_hex(COL_PANEL), 0);
+    lv_obj_set_style_bg_opa(dlg, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(dlg, lv_color_hex(COL_GOLD), 0);
+    lv_obj_set_style_border_width(dlg, 2, 0);
+    lv_obj_set_style_radius(dlg, 12, 0);
+    lv_obj_remove_flag(dlg, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(dlg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(dlg, dialog_clicked, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *frame = plain_obj(dlg, 10, 12, 88, 88);
+    lv_obj_set_style_bg_color(frame, lv_color_hex(0x8ECF7A), 0);
+    lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(frame, 10, 0);
+    lv_obj_t *img = lv_image_create(frame);
+    lv_image_set_src(img, &portrait_dsc);
+    lv_image_set_antialias(img, false);
+    lv_image_set_scale(img, 5 * 256);
+    lv_obj_center(img);
+
+    lv_obj_t *name = lv_label_create(dlg);
+    lv_label_set_text(name, a->def->name);
+    lv_obj_set_style_text_font(name, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(name, lv_color_hex(COL_GOLD), 0);
+    lv_obj_set_pos(name, 112, 10);
+    char line[160];
+    nth_line(a->def->lines, a->talks++, line, sizeof(line));
+    lv_obj_t *text = lv_label_create(dlg);
+    lv_obj_set_width(text, MAP_W - 16 - 124);
+    lv_label_set_long_mode(text, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text(text, line);
+    lv_obj_set_pos(text, 112, 40);
+}
+
+// Talk to a person, pet an animal
+static void talk_to(int idx)
+{
+    actor_t *a = &actors[idx];
+    int ax = actor_tile_x(a), ay = actor_tile_y(a);
+    if (abs(ax - pl_tx) + abs(ay - pl_ty) > 2) {
+        return;
+    }
+    face(ax, ay);
+    if (a->kind == AK_ANIMAL) {
+        static const char *const sounds[FARM_ANIMAL_COUNT] = { "Cluck!", "Moo~", "Meow", "Quack!" };
+        float_text(ax, ay, sounds[a->def->look], 0xFFFFFF);
+        return;
+    }
+    // turn to the farmer and wait while the dialog is open
+    int dx = pl_tx - ax, dy = pl_ty - ay;
+    a->dir = abs(dx) > abs(dy) ? (dx > 0 ? DIR_RIGHT : DIR_LEFT) : (dy < 0 ? DIR_UP : DIR_DOWN);
+    a->flip = a->dir == DIR_RIGHT;
+    a->wait = TALKING;
+    a->pix = actor_pix(a);
+    lv_obj_update_layout(map_box);
+    actor_show(a);
+    talk_actor = idx;
+    dialog_open(a);
 }
 
 /* ======================================================================== actions */
@@ -1662,6 +2224,11 @@ static void do_action(void)
     case ACT_EXIT:
         area_go(pend_exit);
         break;
+    case ACT_TALK:
+        if (talk_actor >= 0) {
+            talk_to(talk_actor);
+        }
+        break;
     default:
         break;
     }
@@ -1677,7 +2244,7 @@ static void tap_tile(int tx, int ty)
         side = EXIT_RIGHT;
     } else if (ty == MAP_ROWS - 1 && ar->exit[EXIT_DOWN] >= 0 && walkable(tx, ty)) {
         side = EXIT_DOWN;
-    } else if (ty == 0 && ar->exit[EXIT_UP] >= 0 && map_at(tx, 0) && strchr(".pfsr", map_at(tx, 0))) {
+    } else if (ty == 0 && ar->exit[EXIT_UP] >= 0 && map_at(tx, 0) && strchr(".pfsrk" ROAD_CHARS, map_at(tx, 0))) {
         side = EXIT_UP;
     }
     if (ty == 0 && act_for(map_at(tx, ty)) == ACT_NONE) {
@@ -1698,6 +2265,15 @@ static void tap_tile(int tx, int ty)
         walk_to(tx, ty, true, ACT_EXIT);
         return;
     }
+    int who = actor_at(tx, ty);
+    if (who >= 0) {
+        talk_actor = who;
+        if (actors[who].wait != TALKING && actors[who].kind == AK_PERSON) {
+            actors[who].wait = LV_MAX(actors[who].wait, 400);     // waits for the farmer (finishes its step)
+        }
+        walk_to(actor_tile_x(&actors[who]), actor_tile_y(&actors[who]), false, ACT_TALK);
+        return;
+    }
     switch (map_at(tx, ty)) {
     case '#': walk_to(tx, ty, false, ACT_FIELD); break;
     case 'K': walk_to(tx, ty, false, ACT_BUILDING); break;
@@ -1706,11 +2282,11 @@ static void tap_tile(int tx, int ty)
     case 'M': walk_to(tx, ty, false, ACT_MAIL); break;
     case 'H': walk_to(tx, ty, false, ACT_HOUSE); break;
     case 'w': walk_to(tx, ty, false, ACT_WATER); break;
-    case '.': case 'p': case 'f': case 's': case 'r': case '=':
-        walk_to(tx, ty, true, ACT_NONE);
-        break;
     default:
-        break;      // trees, rock
+        if (walkable(tx, ty)) {
+            walk_to(tx, ty, true, ACT_NONE);
+        }
+        break;      // trees, rocks, fences...
     }
 }
 
@@ -1721,6 +2297,10 @@ static void canvas_clicked(lv_event_t *e)
     }
     if (tool_row) {         // a tap next to the open tool row just closes it
         tool_row_close();
+        return;
+    }
+    if (dlg) {
+        dialog_close();
         return;
     }
     lv_point_t pt;
@@ -2008,6 +2588,7 @@ static void panel_close_clicked(lv_event_t *e)
 static void panel_close(void)
 {
     tool_row_close();
+    dialog_close();
     if (panel) {
         lv_obj_delete_async(panel);
         panel = NULL;
@@ -2535,6 +3116,19 @@ static void console_cmd(const char *args)
         selftest();
         return;
     }
+    if (strcmp(sub, "npcs") == 0) {           // who is in this area and where
+        for (int i = 0; i < actor_n; i++) {
+            const actor_t *a = &actors[i];
+            if (a->kind == AK_CAR) {
+                printf("car lane %d %s y %d\n", a->lane, a->on ? "driving" : "waiting", a->y);
+            } else {
+                printf("%s tile %d,%d%s\n", a->kind == AK_ANIMAL ? "animal" : a->def->name,
+                       actor_tile_x(a), actor_tile_y(a), a->wait == TALKING ? " (talking)" : "");
+            }
+        }
+        printf("ok\n");
+        return;
+    }
     if (strcmp(sub, "fps") == 0) {            // game loop rate: every tick moves rain and the farmer
         int ms = atoi(rest);
         ms = ms > 0 ? ms : 2000;
@@ -2668,6 +3262,9 @@ static void loop_cb(lv_timer_t *t)
     if (rain_shown && !panel) {     // a panel covers the map: no need to animate under it
         rain_step();
     }
+    if (!panel) {
+        actors_tick();
+    }
     if (light_row < MAP_H) {
         present(0, light_row, MAP_W, LIGHT_BAND);
         light_row += LIGHT_BAND;
@@ -2764,6 +3361,8 @@ static void farm_create(lv_obj_t *parent, game_exit_cb_t on_exit)
     pl_frame = 0;
 
     controls_create();
+    dlg = NULL;
+    actors_load();
     light_key = -1;
     light_refresh();        // sets the light tables, draws nothing yet (world is empty)
     draw_all();
