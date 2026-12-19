@@ -15,6 +15,10 @@ and a state machine are separated so new features can be added without touching 
   - **Weather**: current weather + 3-day forecast ([Open-Meteo](https://open-meteo.com), no API key),
     automatic location (IP based) or city search
   - **Settings**: WiFi setup, firmware update, I2C device scan, memory/storage info, FPS overlay
+  - **Games**: a menu of games. First game: **Tani Santuy**, a small farm sim (dig, plant, water,
+    harvest, ship, buy seeds and tool upgrades). Fast time (1 day = 4 minutes) or real time,
+    day/night lighting, rain that follows the real weather, floating joystick + A button or
+    tap-to-walk, progress saved in NVS
 - **WiFi** setup on the screen; time synced over NTP and kept in the on-board RTC (PCF85063)
 - **Firmware update over WiFi (OTA)** from a web browser, protected by a 4-digit code shown on
   the screen, with automatic rollback if the new firmware does not start
@@ -47,6 +51,27 @@ and a state machine are separated so new features can be added without touching 
 
 OTA updates the program only. Gallery pictures are written by a cable flash.
 
+### Dev console (testing from a computer)
+
+With the board on USB, `tools/board.py` takes screenshots and taps the screen through the USB serial
+console (close any serial monitor first):
+```
+python tools/board.py shot screen.png        # screenshot as PNG
+python tools/board.py tap 240 300            # touch the screen
+python tools/board.py swipe 80 330 140 330 150 1000   # drag, then hold 1 s
+python tools/board.py open Games             # open an app by name
+python tools/board.py cmd fps 2000           # frame statistics
+python tools/board.py cmd farm state         # game commands (while the game is open)
+```
+Run `python tools/board.py cmd help` for the full list. The port is COM3 by default (`--port` or
+the `BOARD_PORT` environment variable to change it).
+
+### Windows Smart App Control
+
+If Windows blocks `xtensa-esp32s3-elf-objdump.exe` during the build ("An Application Control policy
+has blocked this file"), point CMake at the Python stand-in in `tools/`: in `build/CMakeCache.txt` set
+`CMAKE_OBJDUMP:FILEPATH=<project>/tools/objdump_h.bat`. It is needed again after `idf.py fullclean`.
+
 ## Project layout
 
 ```
@@ -61,8 +86,9 @@ main/
 components/
   esp32_s3_touch_lcd_4/ Waveshare BSP 1.1.0 (V3.0 board), patched for ESP-IDF v6
   pcf85063/             RTC driver
+main/apps/games/        Games menu; one folder per game (farm/: rules, drawing, generated pixel art)
 data/gallery/           your photos/GIFs (not in git, see the README there)
-tools/                  image conversion and icon generation scripts (Python + Pillow)
+tools/                  board.py dev console client, image/icon/pixel-art generators (Python + Pillow)
 ```
 
 ### Adding an app

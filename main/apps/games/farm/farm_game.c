@@ -118,7 +118,13 @@ static uint64_t st_busy_us;
 static int64_t st_last_tick_us;
 static lv_obj_t *joy_zone, *joy_base, *joy_knob, *btn_a, *img_a;
 static float joy_vx, joy_vy;               // stick vector, length 0..1 (0 = centred)
-static int joy_cx, joy_cy;                 // where the thumb landed (map coordinates)
+static int joy_cx, joy_cy;                 // stick centre: where the thumb landed (map coordinates)
+static int ring_x, ring_y;                 // where the ring is drawn (kept inside the map)
+static bool joy_active;                    // the thumb moved: this touch is the stick, not a tap
+static int64_t joy_turn_us;                // a short push only turns the farmer until this time
+static lv_obj_t *moon;                     // HUD night icon (clear sky after dark)
+static lv_obj_t *shop_msg;                 // feedback line in the stall panel
+static lv_obj_t *shop_seed_btn[FARM_CROP_COUNT][2], *shop_up_btn[FARM_UPGRADE_COUNT];
 static int64_t move_us;                    // time of the last joystick move
 static bool joystick_on = true;
 static int light_key = -1;                 // darkness level * 2 + rain, -1 = not drawn yet
@@ -210,6 +216,9 @@ static char map_at(int tx, int ty)
 
 static bool walkable(int tx, int ty)
 {
+    if (ty == 0) {
+        return false;   // top row: the farmer's head would be hidden under the HUD
+    }
     char c = map_at(tx, ty);
     return c == '.' || c == 'p' || c == '#' || c == 'f';
 }
@@ -316,6 +325,22 @@ static void draw_ground(int tx, int ty)
     }
 }
 
+// Small four-point star (white centre, pale yellow arms) drawn into the world
+static void sparkle(int cx, int cy)
+{
+    static const int8_t pts[][3] = {        // dx, dy, 1 = centre colour
+        { 0, 0, 1 }, { -1, 0, 1 }, { 0, -1, 1 }, { -1, -1, 1 },
+        { -3, 0, 0 }, { -2, 0, 0 }, { 1, 0, 0 }, { 2, 0, 0 }, { -3, -1, 0 }, { -2, -1, 0 }, { 1, -1, 0 }, { 2, -1, 0 },
+        { 0, -3, 0 }, { 0, -2, 0 }, { 0, 1, 0 }, { 0, 2, 0 }, { -1, -3, 0 }, { -1, -2, 0 }, { -1, 1, 0 }, { -1, 2, 0 },
+    };
+    for (size_t i = 0; i < sizeof(pts) / sizeof(pts[0]); i++) {
+        int x = cx + pts[i][0], y = cy + pts[i][1];
+        if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H) {
+            world_buf[y * MAP_W + x] = pts[i][2] ? 0xFFFF : 0xFFB3;
+        }
+    }
+}
+
 static void draw_crop(int tx, int ty)
 {
     int plot = farm_plot_at(tx, ty);
@@ -331,7 +356,10 @@ static void draw_crop(int tx, int ty)
     case FARM_STAGE_SEED:   put_pix(tx * TILE, ty * TILE, FARM_PIX_SEEDS); break;
     case FARM_STAGE_SPROUT: put_pix(tx * TILE, ty * TILE, FARM_PIX_SPROUT); break;
     case FARM_STAGE_YOUNG:  put_pix(tx * TILE, ty * TILE, young[p->crop]); break;
-    case FARM_STAGE_RIPE:   put_pix(tx * TILE, ty * TILE, ripe[p->crop]); break;
+    case FARM_STAGE_RIPE:
+        put_pix(tx * TILE, ty * TILE, ripe[p->crop]);
+        sparkle(tx * TILE + 26, ty * TILE + 5);     // "ready to pick" star
+        break;
     default: break;
     }
 }
@@ -609,7 +637,7 @@ static void float_text(int tx, int ty, const char *text, uint32_t color)
     lv_obj_update_layout(lbl);
     int w = lv_obj_get_width(lbl);
     int x = tx * TILE + TILE / 2 - w / 2;
-    x = x < 2 ? 2 : (x + w > MAP_W - 2 ? MAP_W - 2 - w : x);
+    x = x < 6 ? 6 : (x + w > MAP_W - 6 ? MAP_W - 6 - w : x);
     int y = ty * TILE - 10;
     y = y < 2 ? 2 : y;
     lv_obj_set_pos(lbl, x, y);
@@ -734,11 +762,35 @@ static act_t act_for(char c)
     }
 }
 
+// Would the selected tool do something on this field plot?
+static bool plot_useful(int tx, int ty)
+{
+    int i = farm_plot_at(tx, ty);
+    if (i < 0) {
+        return false;
+    }
+    const farm_plot_t *p = &st.plots[i];
+    if (p->crop && farm_plot_stage(p) == FARM_STAGE_RIPE) {
+        return true;        // any tool picks a ripe crop
+    }
+    switch (tool) {
+    case TOOL_HOE:    return !p->tilled;
+    case TOOL_CAN:    return p->tilled && p->wet_until <= st.clock;
+    case TOOL_SEEDS:  return p->tilled && !p->crop && st.seeds[seed_sel] > 0;
+    case TOOL_BASKET: return p->crop && farm_plot_stage(p) == FARM_STAGE_RIPE;
+    default:          return false;
+    }
+}
+
 // What the A button works on: the tile in front, or the plot the farmer stands on
 static act_t a_target(int *tx, int *ty)
 {
     int fx = pl_tx + dir_dx[pl_dir], fy = pl_ty + dir_dy[pl_dir];
     act_t act = act_for(map_at(fx, fy));
+    bool here = map_at(pl_tx, pl_ty) == '#';
+    if (act == ACT_FIELD && here && !plot_useful(fx, fy) && plot_useful(pl_tx, pl_ty)) {
+        act = ACT_NONE;     // e.g. standing on a ripe crop with the basket: pick this one
+    }
     if (act != ACT_NONE) {
         *tx = fx;
         *ty = fy;
@@ -987,6 +1039,10 @@ static void joy_move(void)
     if (!keep) {
         pl_dir = ax > ay ? (joy_vx > 0 ? DIR_RIGHT : DIR_LEFT) : (joy_vy > 0 ? DIR_DOWN : DIR_UP);
     }
+    if (now < joy_turn_us) {        // a quick flick only turns, so you can face a tile without stepping
+        player_place();
+        return;
+    }
     float speed = RUN_SPEED * (0.35f + 0.65f * len) * dt;
     int ox = pl_x, oy = pl_y;
     move_axis(true, joy_vx / len * speed);
@@ -1027,7 +1083,9 @@ static void joy_set(float vx, float vy)
 
 static void joy_ring_at(int cx, int cy)
 {
-    lv_obj_set_pos(joy_base, cx - JOY_SIZE / 2, cy - JOY_SIZE / 2);
+    ring_x = LV_CLAMP(JOY_SIZE / 2, cx, MAP_W - JOY_SIZE / 2);
+    ring_y = LV_CLAMP(JOY_SIZE / 2, cy, MAP_H - JOY_SIZE / 2);
+    lv_obj_set_pos(joy_base, ring_x - JOY_SIZE / 2, ring_y - JOY_SIZE / 2);
 }
 
 static void joy_ring_home(void)
@@ -1036,42 +1094,67 @@ static void joy_ring_home(void)
     lv_obj_center(joy_knob);
 }
 
-// Floating stick: the ring jumps to where the thumb lands, so a press never moves by itself
+static void tap_tile(int tx, int ty);
+
+/*
+ * Floating stick. The centre is exactly where the thumb lands (also near the edges), so a press
+ * never moves the farmer by itself. A touch that does not move is a normal map tap.
+ */
 static void joy_event(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        joy_set(0, 0);
-        joy_ring_home();
-        return;
-    }
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
     lv_area_t m;
     lv_obj_get_coords(map_box, &m);
     int x = pt.x - m.x1, y = pt.y - m.y1;
+
     if (code == LV_EVENT_PRESSED) {
-        joy_cx = LV_CLAMP(JOY_SIZE / 2, x, MAP_W - JOY_SIZE / 2);
-        joy_cy = LV_CLAMP(JOY_SIZE / 2, y, MAP_H - JOY_SIZE / 2);
-        joy_ring_at(joy_cx, joy_cy);
+        joy_cx = x;
+        joy_cy = y;
+        joy_active = false;
+        joy_ring_at(x, y);
+        lv_obj_center(joy_knob);
+        return;
     }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        bool tap = code == LV_EVENT_RELEASED && !joy_active;
+        joy_set(0, 0);
+        joy_active = false;
+        joy_ring_home();
+        if (tap && !panel) {
+            tap_tile(joy_cx / TILE, joy_cy / TILE);
+        }
+        return;
+    }
+    // pressing
     int kx = x - joy_cx, ky = y - joy_cy;
     float len = sqrtf((float)(kx * kx + ky * ky));
+    if (!joy_active) {
+        if (len < JOY_DEAD) {
+            return;
+        }
+        joy_active = true;
+        joy_turn_us = esp_timer_get_time() + 90000;
+    }
     if (len > JOY_RANGE) {
         // thumb went past the ring: drag the centre along so turning back reacts at once
         float over = len - JOY_RANGE;
         joy_cx += (int)(kx / len * over);
         joy_cy += (int)(ky / len * over);
-        joy_cx = LV_CLAMP(JOY_SIZE / 2, joy_cx, MAP_W - JOY_SIZE / 2);
-        joy_cy = LV_CLAMP(JOY_SIZE / 2, joy_cy, MAP_H - JOY_SIZE / 2);
         joy_ring_at(joy_cx, joy_cy);
         kx = x - joy_cx;
         ky = y - joy_cy;
         len = sqrtf((float)(kx * kx + ky * ky));
     }
-    int ka = len > JOY_RANGE ? (int)(kx * JOY_RANGE / len) : kx;
-    int kb = len > JOY_RANGE ? (int)(ky * JOY_RANGE / len) : ky;
-    lv_obj_align(joy_knob, LV_ALIGN_CENTER, ka, kb);
+    // knob under the thumb, kept inside the drawn ring
+    int dx = x - ring_x, dy = y - ring_y;
+    float dl = sqrtf((float)(dx * dx + dy * dy));
+    if (dl > JOY_RANGE) {
+        dx = (int)(dx * JOY_RANGE / dl);
+        dy = (int)(dy * JOY_RANGE / dl);
+    }
+    lv_obj_align(joy_knob, LV_ALIGN_CENTER, dx, dy);
     if (len < JOY_DEAD) {
         joy_set(0, 0);
     } else {
@@ -1362,12 +1445,17 @@ static void hud_refresh(void)
         };
         icon = icons[weather_svc_icon(w.code)];
     }
-    if (icon) {
+    int lh, lm;
+    float h = hour_now(&lh, &lm);
+    bool night = h >= 18.5f || h < 5.5f;
+    bool show_moon = night && (icon == &weather_icon_clear || icon == &weather_icon_partly);
+    if (icon && !show_moon) {
         if (lv_image_get_src(img_weather) != icon) {
             lv_image_set_src(img_weather, icon);
         }
     }
-    set_hidden(img_weather, icon == NULL);
+    set_hidden(img_weather, icon == NULL || show_moon);
+    set_hidden(moon, !show_moon);
     set_hidden(btn_mail, !st.mail_unread);
 }
 
@@ -1465,6 +1553,22 @@ static void hud_create(void)
     lv_obj_set_size(img_weather, 38, 38);
     lv_image_set_inner_align(img_weather, LV_IMAGE_ALIGN_CONTAIN);
     lv_obj_set_pos(img_weather, 334, 1);
+    moon = lv_obj_create(bar);              // crescent: a yellow disc with a bite of bar colour
+    lv_obj_remove_style_all(moon);
+    lv_obj_set_size(moon, 24, 24);
+    lv_obj_set_pos(moon, 341, 8);
+    lv_obj_set_style_radius(moon, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(moon, lv_color_hex(0xFFE082), 0);
+    lv_obj_set_style_bg_opa(moon, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(moon, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *bite = lv_obj_create(moon);
+    lv_obj_remove_style_all(bite);
+    lv_obj_set_size(bite, 20, 20);
+    lv_obj_set_pos(bite, 9, -4);
+    lv_obj_set_style_radius(bite, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(bite, lv_color_hex(COL_PANEL), 0);
+    lv_obj_set_style_bg_opa(bite, LV_OPA_COVER, 0);
+    lv_obj_add_flag(moon, LV_OBJ_FLAG_HIDDEN);
 
     btn_mail = icon_button(bar, 378, 46, NULL, mail_clicked);
     lv_obj_t *mail = lv_image_create(btn_mail);
@@ -1534,6 +1638,9 @@ static void panel_close(void)
         lv_obj_delete_async(panel);
         panel = NULL;
         panel_title = NULL;
+        shop_msg = NULL;
+        memset(shop_seed_btn, 0, sizeof(shop_seed_btn));
+        memset(shop_up_btn, 0, sizeof(shop_up_btn));
     }
 }
 
@@ -1621,6 +1728,36 @@ static void shop_title_refresh(void)
     }
 }
 
+// Feedback in the stall's title line (always visible, unlike a toast or a line under the list)
+static void shop_say(const char *text, uint32_t color)
+{
+    if (shop_msg && panel_title) {
+        lv_label_set_text_fmt(panel_title, "%s  (%lu c)", text, (unsigned long)st.coins);
+        lv_obj_set_style_text_color(panel_title, lv_color_hex(color), 0);
+    }
+}
+
+// Green buttons for what you can afford, grey for what you cannot
+static void shop_buttons_refresh(void)
+{
+    for (int crop = FARM_CROP_CHILI; crop < FARM_CROP_COUNT; crop++) {
+        for (int k = 0; k < 2; k++) {
+            lv_obj_t *b = shop_seed_btn[crop][k];
+            if (b) {
+                bool ok = st.coins >= (uint32_t)farm_crop_info(crop)->seed_price * (k ? 5 : 1);
+                lv_obj_set_style_bg_color(b, lv_color_hex(ok ? 0x2E7D32 : 0x55505E), 0);
+            }
+        }
+    }
+    for (int up = 0; up < FARM_UPGRADE_COUNT; up++) {
+        lv_obj_t *b = shop_up_btn[up];
+        if (b && !st.upgrades[up]) {
+            bool ok = st.coins >= farm_upgrade_price(up);
+            lv_obj_set_style_bg_color(b, lv_color_hex(ok ? 0x2E7D32 : 0x55505E), 0);
+        }
+    }
+}
+
 static void buy_seeds_clicked(lv_event_t *e)
 {
     uintptr_t d = (uintptr_t)lv_event_get_user_data(e);
@@ -1629,11 +1766,13 @@ static void buy_seeds_clicked(lv_event_t *e)
     if (farm_buy_seeds(&st, crop, count)) {
         seed_sel = crop;
         dirty = true;
-        ui_toast_show(count > 1 ? "Seeds bought!" : "Seed bought!");
+        char t[48];
+        snprintf(t, sizeof(t), "+%d %s", count, farm_crop_info(crop)->name);
+        shop_say(t, 0x9CCC65);
     } else {
-        ui_toast_show("Not enough coins");
+        shop_say("Not enough coins", 0xEF9A9A);
     }
-    shop_title_refresh();
+    shop_buttons_refresh();
     hud_refresh();
     tool_bar_refresh();
 }
@@ -1644,14 +1783,15 @@ static void buy_upgrade_clicked(lv_event_t *e)
     if (farm_buy_upgrade(&st, up)) {
         dirty = true;
         save();
-        ui_toast_show(up == FARM_UPGRADE_HOE ? "Big hoe: digs 3x3!" : "Big can: waters 3x3!");
+        shop_say(up == FARM_UPGRADE_HOE ? "Big hoe!" : "Big can!", 0x9CCC65);
         lv_obj_t *btn = lv_event_get_target_obj(e);
         lv_obj_add_state(btn, LV_STATE_DISABLED);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x8D6E63), 0);
         lv_label_set_text(lv_obj_get_child(btn, 0), "Owned");
     } else {
-        ui_toast_show(st.upgrades[up] ? "You have it already" : "Not enough coins");
+        shop_say(st.upgrades[up] ? "Owned already" : "Not enough coins", 0xEF9A9A);
     }
-    shop_title_refresh();
+    shop_buttons_refresh();
     hud_refresh();
     tool_bar_refresh();
 }
@@ -1659,6 +1799,8 @@ static void buy_upgrade_clicked(lv_event_t *e)
 static void open_shop(void)
 {
     lv_obj_t *c = panel_open("Stall", 400);
+    memset(shop_seed_btn, 0, sizeof(shop_seed_btn));
+    memset(shop_up_btn, 0, sizeof(shop_up_btn));
     shop_title_refresh();
     for (int crop = FARM_CROP_CHILI; crop < FARM_CROP_COUNT; crop++) {
         const farm_crop_info_t *ci = farm_crop_info(crop);
@@ -1676,6 +1818,8 @@ static void open_shop(void)
         lv_obj_align(b5, LV_ALIGN_RIGHT_MID, -8, 0);
         lv_obj_t *b1 = small_button(row, "+1", 0x388E3C, buy_seeds_clicked, crop | (1 << 8));
         lv_obj_align(b1, LV_ALIGN_RIGHT_MID, -72, 0);
+        shop_seed_btn[crop][0] = b1;
+        shop_seed_btn[crop][1] = b5;
     }
     for (int up = 0; up < FARM_UPGRADE_COUNT; up++) {
         lv_obj_t *row = panel_row(c, 64);
@@ -1693,8 +1837,11 @@ static void open_shop(void)
         if (st.upgrades[up]) {
             lv_obj_add_state(b, LV_STATE_DISABLED);
         }
+        shop_up_btn[up] = b;
     }
     lv_obj_t *hint = lv_label_create(c);
+    shop_msg = hint;
+    shop_buttons_refresh();
     lv_label_set_text(hint, "Sell your harvest at the wooden box by the path.");
     lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
@@ -1768,12 +1915,12 @@ static void open_help(void)
     lv_label_set_recolor(l, true);
     lv_label_set_text(l,
                       "Walk with the stick and press #FFD54F A# to use the tool on the framed tile, "
-                      "or just tap a tile.\n"
+                      "or just tap a tile. A quick flick of the stick turns without a step.\n"
                       "#FFD54F 1.# #FFD54F Dig# the brown field.\n"
                       "#FFD54F 2.# Plant with the seed bag.\n"
                       "#FFD54F 3.# #FFD54F Water# it: crops only grow on wet soil.\n"
                       "#FFD54F 4.# Ripe crops are picked with any tool.\n"
-                      "#FFD54F 5.# Sell at the wooden box, buy seeds at the stall.\n\n"
+                      "#FFD54F 5.# Sell at the wooden box, buy seeds at the stall. Tap the house, stall or box to use them.\n\n"
                       "Real rain waters your field. A day lasts 4 minutes; real time mode is in "
                       "the house.");
     st.tutorial_done = 1;
@@ -1786,7 +1933,16 @@ static bool reset_armed;
 
 static void mode_clicked(lv_event_t *e)
 {
-    st.mode = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    uint8_t mode = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    struct tm now;
+    if (st.mode == FARM_MODE_REAL && mode == FARM_MODE_FAST && time_svc_now(&now)) {
+        // the screen showed the real clock: move the game clock forward to the same time of day
+        uint32_t real = (uint32_t)(now.tm_hour * 3600 + now.tm_min * 60);
+        uint32_t game = st.clock % FARM_DAY_SECS;
+        farm_advance(&st, (real + FARM_DAY_SECS - game) % FARM_DAY_SECS, raining());
+        refresh_plots(false);
+    }
+    st.mode = mode;
     dirty = true;
     save();
     hud_refresh();
@@ -1901,6 +2057,10 @@ static void open_settings(void)
 static void time_step(void)
 {
     int64_t now = esp_timer_get_time();
+    if (panel && st.mode == FARM_MODE_FAST) {   // reading a panel does not cost game time
+        last_us = now;
+        return;
+    }
     acc_us += now - last_us;
     last_us = now;
     uint32_t secs = (uint32_t)(acc_us / 1000000);
@@ -2124,7 +2284,7 @@ static void loop_cb(lv_timer_t *t)
     } else if ((joy_vx != 0 || joy_vy != 0) && !panel) {
         joy_move();
     }
-    if (rain_shown) {
+    if (rain_shown && !panel) {     // a panel covers the map: no need to animate under it
         rain_step();
     }
     uint32_t busy = (uint32_t)(esp_timer_get_time() - t0);
