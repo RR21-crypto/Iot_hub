@@ -38,6 +38,7 @@
 #include "ui/ui_common.h"
 #include "farm_art.h"
 #include "farm_logic.h"
+#include "farm_world.h"
 #include "farm_game.h"
 
 static const char *TAG = "farm";
@@ -76,27 +77,9 @@ static const char *TAG = "farm";
 #define COL_GOLD        0xFFD54F
 #define COL_PANEL       0x2A2433
 
-/*
- * The map. T tree, H house (3x3), S market stall (2x2), M mailbox, B shipping box, R rock,
- * w water, p path, # field, f flowers, . grass. Only . p # f can be walked on.
- */
-static const char MAP[MAP_ROWS][MAP_COLS + 1] = {
-    "TTHHH....SS.TTT",
-    "T.HHH....SS..TT",
-    "..HHHM.......fT",
-    "ppppppppppppppp",
-    "f...........B..",
-    "..########.....",
-    "..########..www",
-    "..########.wwww",
-    "..########.wwww",
-    "T.f.........wwT",
-    "TT..R.....T..TT",
-};
-
 typedef enum { TOOL_HOE, TOOL_CAN, TOOL_SEEDS, TOOL_BASKET, TOOL_COUNT } tool_t;
 typedef enum { DIR_DOWN, DIR_UP, DIR_RIGHT, DIR_LEFT } dir_t;
-typedef enum { ACT_NONE, ACT_FIELD, ACT_BIN, ACT_STALL, ACT_MAIL, ACT_HOUSE, ACT_WATER } act_t;
+typedef enum { ACT_NONE, ACT_FIELD, ACT_BIN, ACT_STALL, ACT_MAIL, ACT_HOUSE, ACT_WATER, ACT_BUILDING, ACT_EXIT } act_t;
 
 static farm_state_t st;
 static bool dirty;
@@ -153,6 +136,13 @@ static uint8_t path_x[MAP_COLS * MAP_ROWS], path_y[MAP_COLS * MAP_ROWS];
 static int path_len, path_pos;
 static act_t pending;
 static int pend_tx, pend_ty;
+static int pend_exit;                      // exit_side_t for ACT_EXIT
+
+// World
+static int area = AREA_FARM;               // area_id_t on screen
+#define GLOW_MAX 8
+static int16_t glow_xy[GLOW_MAX][2];       // lit window centres in this area (map px)
+static int glow_n;
 
 static void hud_refresh(void);
 static void panel_close(void);
@@ -212,7 +202,13 @@ static char map_at(int tx, int ty)
     if (tx < 0 || ty < 0 || tx >= MAP_COLS || ty >= MAP_ROWS) {
         return 0;
     }
-    return MAP[ty][tx];
+    return world_area(area)->rows[ty][tx];
+}
+
+// Field plot index under a tile, only on the farm
+static int plot_at(int tx, int ty)
+{
+    return area == AREA_FARM ? farm_plot_at(tx, ty) : -1;
 }
 
 static bool walkable(int tx, int ty)
@@ -221,7 +217,7 @@ static bool walkable(int tx, int ty)
         return false;   // top row: the farmer's head would be hidden under the HUD
     }
     char c = map_at(tx, ty);
-    return c == '.' || c == 'p' || c == '#' || c == 'f';
+    return c == '.' || c == 'p' || c == '#' || c == 'f' || c == 's';
 }
 
 static bool raining(void)
@@ -300,9 +296,15 @@ static void draw_ground(int tx, int ty)
 {
     int px = tx * TILE, py = ty * TILE;
     char c = map_at(tx, ty);
-    int plot = farm_plot_at(tx, ty);
+    int plot = plot_at(tx, ty);
     if (c == 'p') {
         put_pix(px, py, FARM_PIX_PATH);
+    } else if (c == 's') {                      // sand: warm beige with a few darker grains
+        fill_buf(px, py, TILE, TILE, rgb(0xE9D7A5));
+        for (int i = 0; i < 6; i++) {
+            int gx = (tx * 13 + ty * 7 + i * 11) % 15, gy = (tx * 5 + ty * 11 + i * 7) % 15;
+            fill_buf(px + gx * 2, py + gy * 2, 2, 2, rgb(0xCDB57E));
+        }
     } else if (c == 'w') {
         put_pix(px, py, ((tx * 7 + ty * 3) & 1) ? FARM_PIX_WATER1 : FARM_PIX_WATER0);
         uint16_t edge = rgb(0x2E6FAE);
@@ -344,7 +346,7 @@ static void sparkle(int cx, int cy)
 
 static void draw_crop(int tx, int ty)
 {
-    int plot = farm_plot_at(tx, ty);
+    int plot = plot_at(tx, ty);
     if (plot < 0) {
         return;
     }
@@ -384,7 +386,6 @@ static void draw_object(int tx, int ty)
  * darker and bluer, dusk warmer, rain greyer). The house windows glow at night.
  */
 #define WIN_GLOW_R      30
-static const int16_t win_center[2][2] = { { 2 * TILE + 22, 64 }, { 2 * TILE + 74, 64 } };
 
 static void light_tables(float k, bool rain)
 {
@@ -441,8 +442,8 @@ static void compose(int x0, int y0, int w, int h)
         }
     }
     if (light_k > 0.3f) {      // lit windows and their glow
-        for (int i = 0; i < 2; i++) {
-            int cx = win_center[i][0], cy = win_center[i][1];
+        for (int i = 0; i < glow_n; i++) {
+            int cx = glow_xy[i][0], cy = glow_xy[i][1];
             int gx0 = LV_MAX(x0, cx - WIN_GLOW_R), gx1 = LV_MIN(x0 + w, cx + WIN_GLOW_R);
             int gy0 = LV_MAX(y0, cy - WIN_GLOW_R), gy1 = LV_MIN(y0 + h, cy + WIN_GLOW_R);
             for (int y = gy0; y < gy1; y++) {
@@ -585,8 +586,18 @@ static void draw_all(void)
             draw_object(tx, ty);
         }
     }
-    put_pix(2 * TILE, 0, FARM_PIX_HOUSE);
-    put_pix(9 * TILE, 0, FARM_PIX_STALL);
+    const area_t *ar = world_area(area);
+    glow_n = 0;
+    for (int i = 0; i < ar->thing_count; i++) {
+        const area_thing_t *t = &ar->things[i];
+        put_pix(t->tx * TILE, t->ty * TILE, t->pix);
+        if (t->glow && glow_n + 2 <= GLOW_MAX) {    // the house picture has two windows
+            glow_xy[glow_n][0] = (int16_t)(t->tx * TILE + 22);
+            glow_xy[glow_n++][1] = (int16_t)(t->ty * TILE + 64);
+            glow_xy[glow_n][0] = (int16_t)(t->tx * TILE + 74);
+            glow_xy[glow_n++][1] = (int16_t)(t->ty * TILE + 64);
+        }
+    }
     present(0, 0, MAP_W, MAP_H);
 }
 
@@ -602,6 +613,9 @@ static void refresh_plots(bool force)
         uint8_t v = plot_visual(i);
         if (force || v != plot_vis[i]) {
             plot_vis[i] = v;
+            if (area != AREA_FARM) {
+                continue;       // drawn when the farmer comes back
+            }
             redraw_tile(FARM_FIELD_X + i % FARM_FIELD_W, FARM_FIELD_Y + i / FARM_FIELD_W);
         }
     }
@@ -759,6 +773,7 @@ static act_t act_for(char c)
     case 'M': return ACT_MAIL;
     case 'H': return ACT_HOUSE;
     case 'w': return ACT_WATER;
+    case 'K': return ACT_BUILDING;
     default:  return ACT_NONE;
     }
 }
@@ -766,7 +781,7 @@ static act_t act_for(char c)
 // Would the selected tool do something on this field plot?
 static bool plot_useful(int tx, int ty)
 {
-    int i = farm_plot_at(tx, ty);
+    int i = plot_at(tx, ty);
     if (i < 0) {
         return false;
     }
@@ -896,7 +911,7 @@ static void walk_to(int tx, int ty, bool onto, act_t act)
     } else {
         // every walkable tile next to the target object (objects can cover several tiles)
         char obj = map_at(tx, ty);
-        bool multi = obj == 'H' || obj == 'S' || obj == 'w';
+        bool multi = obj == 'H' || obj == 'S' || obj == 'w' || obj == 'K';
         for (int y = 0; y < MAP_ROWS; y++) {
             for (int x = 0; x < MAP_COLS; x++) {
                 bool part = (x == tx && y == ty) || (multi && map_at(x, y) == obj && abs(x - tx) <= 3 && abs(y - ty) <= 3);
@@ -961,6 +976,106 @@ static void walk_step(void)
         }
     }
     player_place();
+}
+
+/* ======================================================================== moving between areas */
+
+static bool feet_free(int x, int y);
+static void light_refresh(void);
+
+// Name of the building covering a tile, or NULL
+static const char *thing_name_at(int tx, int ty)
+{
+    const area_t *ar = world_area(area);
+    for (int i = 0; i < ar->thing_count; i++) {
+        const area_thing_t *t = &ar->things[i];
+        if (tx >= t->tx && tx < t->tx + t->w && ty >= t->ty && ty < t->ty + t->h) {
+            return t->name;
+        }
+    }
+    return NULL;
+}
+
+// Big label with the area name that fades out (shown when entering an area)
+static void area_banner(void)
+{
+    lv_obj_t *lbl = lv_label_create(map_box);
+    lv_label_set_text(lbl, world_area(area)->name);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(lbl, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(lbl, LV_OPA_50, 0);
+    lv_obj_set_style_pad_hor(lbl, 14, 0);
+    lv_obj_set_style_pad_ver(lbl, 4, 0);
+    lv_obj_set_style_radius(lbl, 8, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 40);
+    lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_delete_delayed(lbl, 1400);
+}
+
+// Can the farmer leave this area on `side` from where he stands?
+static bool at_exit(int side)
+{
+    const area_t *ar = world_area(area);
+    if (ar->exit[side] < 0) {
+        return false;
+    }
+    int fx = (pl_x + 16) / TILE, fy = (pl_y + 25) / TILE;
+    switch (side) {
+    case EXIT_LEFT:  return pl_x <= -2 && walkable(0, fy);
+    case EXIT_RIGHT: return pl_x >= MAP_W - 30 && walkable(MAP_COLS - 1, fy);
+    case EXIT_DOWN:  return pl_y >= MAP_H - 32 && walkable(fx, MAP_ROWS - 1);
+    case EXIT_UP: {   // the top row is never walked on: leave from row 1 below a road gap
+        char c = map_at(fx, 0);
+        return pl_y <= TILE - 18 && (c == 'p' || c == '.' || c == 's');
+    }
+    default:         return false;
+    }
+}
+
+// Go to the neighbouring area, arriving at the matching edge
+static void area_go(int side)
+{
+    int to = world_area(area)->exit[side];
+    if (to < 0) {
+        return;
+    }
+    area = to;
+    path_len = path_pos = 0;
+    pending = ACT_NONE;
+    switch (side) {
+    case EXIT_LEFT:  pl_x = MAP_W - 32; break;
+    case EXIT_RIGHT: pl_x = 0; break;
+    case EXIT_DOWN:  pl_y = TILE - 18; break;
+    case EXIT_UP:    pl_y = MAP_H - 32; break;
+    default: break;
+    }
+    // if the matching spot is blocked, slide along the edge to the nearest free one
+    if (!feet_free(pl_x, pl_y)) {
+        bool horiz = side == EXIT_LEFT || side == EXIT_RIGHT;
+        for (int d = TILE; d < MAP_W; d += TILE) {
+            int a = horiz ? pl_y - d : pl_x - d, b = horiz ? pl_y + d : pl_x + d;
+            if (horiz ? feet_free(pl_x, a) : feet_free(a, pl_y)) {
+                *(horiz ? &pl_y : &pl_x) = a;
+                break;
+            }
+            if (horiz ? feet_free(pl_x, b) : feet_free(b, pl_y)) {
+                *(horiz ? &pl_y : &pl_x) = b;
+                break;
+            }
+        }
+    }
+    pl_fx = pl_fy = 0;
+    pl_tx = (pl_x + 16) / TILE;
+    pl_ty = (pl_y + 25) / TILE;
+    draw_all();
+    if (area == AREA_FARM) {
+        refresh_plots(true);
+    }
+    light_key = -1;         // redraw through the light filter
+    light_refresh();
+    player_place();
+    area_banner();
 }
 
 /* ======================================================================== joystick and A button */
@@ -1049,6 +1164,12 @@ static void joy_move(void)
     move_axis(true, joy_vx / len * speed);
     move_axis(false, joy_vy / len * speed);
     int moved = abs(pl_x - ox) + abs(pl_y - oy);
+    // pushing against an edge with a neighbour: walk into the next area
+    int side = pl_dir == DIR_LEFT ? EXIT_LEFT : pl_dir == DIR_RIGHT ? EXIT_RIGHT : pl_dir == DIR_UP ? EXIT_UP : EXIT_DOWN;
+    if (at_exit(side)) {
+        area_go(side);
+        return;
+    }
     if (moved) {
         pl_walked += moved;
         if (pl_walked >= 14) {
@@ -1364,6 +1485,17 @@ static void do_action(void)
         face(pend_tx, pend_ty);
         say("Fish? Maybe next season");
         break;
+    case ACT_BUILDING: {
+        face(pend_tx, pend_ty);
+        const char *n = thing_name_at(pend_tx, pend_ty);
+        char t[48];
+        snprintf(t, sizeof(t), "%s: opening soon", n ? n : "Closed");
+        say(t);
+        break;
+    }
+    case ACT_EXIT:
+        area_go(pend_exit);
+        break;
     default:
         break;
     }
@@ -1371,6 +1503,17 @@ static void do_action(void)
 
 static void tap_tile(int tx, int ty)
 {
+    const area_t *ar = world_area(area);
+    int side = -1;      // tapping a walkable edge tile with a neighbour behind it: go there
+    if (tx == 0 && ar->exit[EXIT_LEFT] >= 0 && walkable(tx, ty)) {
+        side = EXIT_LEFT;
+    } else if (tx == MAP_COLS - 1 && ar->exit[EXIT_RIGHT] >= 0 && walkable(tx, ty)) {
+        side = EXIT_RIGHT;
+    } else if (ty == MAP_ROWS - 1 && ar->exit[EXIT_DOWN] >= 0 && walkable(tx, ty)) {
+        side = EXIT_DOWN;
+    } else if (ty == 0 && ar->exit[EXIT_UP] >= 0 && strchr("p.s", map_at(tx, 0))) {
+        side = EXIT_UP;
+    }
     if (ty == 0 && act_for(map_at(tx, ty)) == ACT_NONE) {
         ty = 1;         // the top row cannot be walked on: go to the tile below it
     }
@@ -1384,14 +1527,20 @@ static void tap_tile(int tx, int ty)
         pending = ACT_NONE;
         player_place();
     }
+    if (side >= 0) {
+        pend_exit = side;
+        walk_to(tx, ty, true, ACT_EXIT);
+        return;
+    }
     switch (map_at(tx, ty)) {
     case '#': walk_to(tx, ty, false, ACT_FIELD); break;
+    case 'K': walk_to(tx, ty, false, ACT_BUILDING); break;
     case 'B': walk_to(tx, ty, false, ACT_BIN); break;
     case 'S': walk_to(tx, ty, false, ACT_STALL); break;
     case 'M': walk_to(tx, ty, false, ACT_MAIL); break;
     case 'H': walk_to(tx, ty, false, ACT_HOUSE); break;
     case 'w': walk_to(tx, ty, false, ACT_WATER); break;
-    case '.': case 'p': case 'f':
+    case '.': case 'p': case 'f': case 's':
         walk_to(tx, ty, true, ACT_NONE);
         break;
     default:
@@ -2222,6 +2371,14 @@ static void console_cmd(const char *args)
         dirty = true;
         hud_refresh();
         light_refresh();
+    } else if (strcmp(sub, "go") == 0) {      // walk off an edge: go left|right|up|down
+        int side = strcmp(rest, "left") == 0 ? EXIT_LEFT : strcmp(rest, "right") == 0 ? EXIT_RIGHT
+                   : strcmp(rest, "up") == 0 ? EXIT_UP : EXIT_DOWN;
+        if (world_area(area)->exit[side] >= 0) {
+            area_go(side);
+        } else {
+            printf("no exit that way\n");
+        }
     } else if (strcmp(sub, "hour") == 0) {    // set the game clock to this hour today
         st.clock = (st.clock / FARM_DAY_SECS) * FARM_DAY_SECS + (uint32_t)atoi(rest) % 24 * 3600;
         dirty = true;
@@ -2248,15 +2405,15 @@ static void console_cmd(const char *args)
         tool_bar_refresh();
         light_refresh();
     } else if (strcmp(sub, "state") != 0) {
-        printf("farm commands: state, skip MIN, coins N, rain live|on|off, mode fast|real, hour H, joy X Y MS, a, fps MS, reset, selftest\n");
+        printf("farm commands: state, skip MIN, coins N, rain live|on|off, mode fast|real, hour H, go left|right|up|down, joy X Y MS, a, fps MS, reset, selftest\n");
     }
     int hh, mm;
     hour_now(&hh, &mm);
     printf("day %d %02d:%02d mode %s rain %s(now %s) coins %lu seeds %u/%u/%u/%u basket %u/%u/%u/%u tool %d "
-           "player %d,%d upgrades %d/%d mail %d\n",
+           "player %d,%d area %s upgrades %d/%d mail %d\n",
            farm_day(&st), hh, mm, st.mode ? "real" : "fast", st.rain == 0 ? "live" : st.rain == 1 ? "off" : "on",
            raining() ? "yes" : "no", (unsigned long)st.coins, st.seeds[1], st.seeds[2], st.seeds[3], st.seeds[4],
-           st.produce[1], st.produce[2], st.produce[3], st.produce[4], tool, pl_tx, pl_ty,
+           st.produce[1], st.produce[2], st.produce[3], st.produce[4], tool, pl_tx, pl_ty, world_area(area)->name,
            st.upgrades[0], st.upgrades[1], st.mail_unread);
     printf("field (.=grass d=dug w=wet, crop letter c/o/t/m, upper case = ripe, digit = percent/10):\n");
     for (int y = 0; y < FARM_FIELD_H; y++) {
@@ -2380,6 +2537,7 @@ static void farm_create(lv_obj_t *parent, game_exit_cb_t on_exit)
     lv_obj_set_style_radius(player_shadow, LV_RADIUS_CIRCLE, 0);
     player_img = lv_image_create(map_box);
     lv_obj_remove_flag(player_img, LV_OBJ_FLAG_CLICKABLE);
+    area = AREA_FARM;
     pl_tx = 3;
     pl_ty = 3;
     pl_x = pl_tx * TILE;
