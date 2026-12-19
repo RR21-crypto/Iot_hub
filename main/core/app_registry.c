@@ -2,6 +2,7 @@
  * The list of apps shown on the home screen. See app_registry.h for how to add one.
  */
 #include "apps/gallery/gallery_app.h"
+#include "apps/games/games_app.h"
 #include "apps/notes/notes_app.h"
 #include "apps/settings/settings_app.h"
 #include "apps/watch/watch_app.h"
@@ -14,6 +15,7 @@ static const app_desc_t *const apps[] = {
     &watch_app,
     &notes_app,
     &weather_app,
+    &games_app,
     &settings_app,
 };
 

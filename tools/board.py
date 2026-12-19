@@ -4,7 +4,7 @@ Close the VS Code serial monitor first (only one program can open the port).
 
     python tools/board.py shot screen.png        save a screenshot (PNG)
     python tools/board.py tap 240 300            touch the screen
-    python tools/board.py swipe 240 100 240 400  drag
+    python tools/board.py swipe 240 100 240 400 [MS] [HOLD]  drag (HOLD keeps the finger down at the end)
     python tools/board.py open "Games"           open an app from the home screen
     python tools/board.py back                   close the open app
     python tools/board.py cmd farm state         any console command, prints the answer
@@ -48,8 +48,9 @@ def send(s, line, timeout=10.0):
         if not chunk:
             continue
         buf += chunk
-        while b"\n" in buf:
-            raw, buf = buf.split(b"\n", 1)
+        parts = buf.split(b"\n")
+        buf = parts.pop()               # unfinished line (linear time: big screenshots stay fast)
+        for raw in parts:
             text = raw.decode("utf-8", "replace").rstrip("\r")
             if text.startswith("@@ok"):
                 return True, out
@@ -93,7 +94,21 @@ def shot(s, path):
                     pass
             elif line.startswith("SHOT_END"):
                 crc_expected = int(line.split()[1], 16)
-        if not w or len(rows) != h or any(len(r) != w * 2 for r in rows.values()):
+        if not w:
+            print("no screenshot header, retrying")
+            continue
+        for y in range(h):                  # rows lost on the way: ask for them again (same frame)
+            for _ in range(3):
+                if y in rows and len(rows[y]) == w * 2:
+                    break
+                ok_row, row_lines = send(s, f"shotrow {y}", timeout=5)
+                for line in row_lines:
+                    if line.startswith(f"R{y:03d}:"):
+                        try:
+                            rows[y] = base64.b64decode(line.split(":", 1)[1])
+                        except Exception:
+                            pass
+        if len(rows) != h or any(len(r) != w * 2 for r in rows.values()):
             print(f"incomplete screenshot ({len(rows)}/{h} rows), retrying")
             continue
         data = b"".join(rows[y] for y in range(h))
