@@ -10,6 +10,13 @@ The game is an app inside **Anna Hub**, the smartphone-style firmware from my
 updates, Bluetooth). The Hub was built first as a reusable base. This game is the first big project
 built on it.
 
+<p align="center">
+  <a href="https://github.com/RR21-crypto/tani-santuy-esp32/releases/download/v1.8.0/tani-santuy-demo.mp4">
+    <img src="docs/demo_poster.jpg" width="360" alt="Demo video: Tani Santuy running on the board">
+  </a>
+  <br><sub>Demo video (53 s), recorded on the real board</sub>
+</p>
+
 | | | |
 |---|---|---|
 | ![Farm in the rain](docs/screenshots/farm_rain.png) | ![Town crossroads](docs/screenshots/town.png) | ![Town at night](docs/screenshots/town_night.png) |
