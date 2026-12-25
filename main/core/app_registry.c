@@ -3,6 +3,7 @@
  */
 #include "apps/gallery/gallery_app.h"
 #include "apps/notes/notes_app.h"
+#include "apps/sense/sense_app.h"
 #include "apps/settings/settings_app.h"
 #include "apps/watch/watch_app.h"
 #include "apps/weather/weather_app.h"
@@ -14,6 +15,7 @@ static const app_desc_t *const apps[] = {
     &watch_app,
     &notes_app,
     &weather_app,
+    &sense_app,
     &settings_app,
 };
 
