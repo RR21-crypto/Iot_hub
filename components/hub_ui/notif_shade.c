@@ -11,6 +11,7 @@
 #include "esp_heap_caps.h"
 #include "services/time_svc.h"
 #include "ui/island.h"
+#include "ui/motion.h"
 #include "ui/statusbar.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
@@ -105,6 +106,9 @@ static void style_chrome(void)
     lv_obj_set_style_text_color(lbl_count, lv_color_hex(p->text_dim), 0);
     lv_obj_set_style_bg_color(btn_clear, lv_color_hex(p->track), 0);
     lv_obj_set_style_text_color(btn_clear, lv_color_hex(count > 0 ? p->text : p->text_dim), 0);
+    if (list_box) {
+        lv_obj_set_style_bg_color(list_box, lv_color_hex(motion_scroller_bg_color()), 0);
+    }
 }
 
 static void rebuild_async(void *unused)
@@ -131,7 +135,6 @@ static void rebuild_list(void)
         return;
     }
     const ui_palette_t *p = ui_palette();
-    bool night = ui_night_is_enabled();
 
     if (count > 0) {
         lv_label_set_text_fmt(lbl_count, "%d", count);
@@ -175,18 +178,14 @@ static void rebuild_list(void)
         lv_obj_remove_style_all(card);
         lv_obj_set_width(card, lv_pct(100));
         lv_obj_set_height(card, LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_color(card, lv_color_hex(p->surface), 0);
-        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(card, 1, 0);
-        lv_obj_set_style_border_color(card, lv_color_hex(night ? p->track : p->glass_border), 0);
-        lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
+        ui_solid_card_style(card);
         lv_obj_set_style_radius(card, 18, 0);
         lv_obj_set_style_pad_hor(card, 14, 0);
         lv_obj_set_style_pad_ver(card, 12, 0);
         lv_obj_set_style_pad_column(card, 12, 0);
         lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t *badge = lv_obj_create(card);
         lv_obj_remove_style_all(badge);
@@ -293,12 +292,17 @@ void notif_shade_create(void)
     list_box = lv_obj_create(shade);
     lv_obj_remove_style_all(list_box);
     lv_obj_set_pos(list_box, 0, UI_STATUSBAR_H + 56);
-    lv_obj_set_size(list_box, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H - 56 - 24);
+    lv_obj_set_size(list_box, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H - 56);
+    lv_obj_set_style_bg_color(list_box, lv_color_hex(motion_scroller_bg_color()), 0);
+    lv_obj_set_style_bg_opa(list_box, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_hor(list_box, 16, 0);
-    lv_obj_set_style_pad_bottom(list_box, 16, 0);
+    lv_obj_set_style_pad_top(list_box, 10, 0);
+    lv_obj_set_style_pad_bottom(list_box, 24, 0);
     lv_obj_set_style_pad_row(list_box, 10, 0);
     lv_obj_set_flex_flow(list_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(list_box, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list_box, LV_SCROLLBAR_MODE_OFF);
+    motion_overlay_scroller_register(list_box);
 
     style_chrome();
     rebuild_list();
@@ -363,6 +367,8 @@ void notif_shade_open(void)
     statusbar_set_notif_count(0);
     style_chrome();
     rebuild_list();
+    lv_obj_scroll_to_y(list_box, 0, LV_ANIM_OFF);
+    motion_overlay_scroller_reset();
     lv_obj_remove_flag(shade, LV_OBJ_FLAG_HIDDEN);
     curtain(UI_SCREEN_H);
 }

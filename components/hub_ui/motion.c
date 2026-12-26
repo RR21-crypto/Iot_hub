@@ -153,9 +153,12 @@ void motion_reveal_side(bool from_right)
 
 /* ---------- fast scroll ---------- */
 
-static lv_obj_t *scroller;          // the one on the screen; NULL when there is none
+static lv_obj_t *scroller;          // the one on the active screen; NULL when there is none
 static int drawn_y;                 // scroll position of the picture in the frame buffer
+static lv_obj_t *overlay_scroller;  // top-layer scroller (e.g. Notification Shade)
+static int overlay_drawn_y;
 static uint32_t shift_us;
+static bool hooked;
 
 static void add_area(lv_display_t *disp, lv_area_t a, const lv_area_t *clip)
 {
@@ -191,18 +194,31 @@ static bool shift_rows(const lv_area_t *v, int dy)
 static void refresh_starts(lv_event_t *e)
 {
     lv_display_t *disp = lv_event_get_target(e);
-    if (!scroller) {
+    lv_obj_t *ov_parent = overlay_scroller ? lv_obj_get_parent(overlay_scroller) : NULL;
+    bool ov_active = overlay_scroller && ov_parent
+                     && !lv_obj_has_flag(ov_parent, LV_OBJ_FLAG_HIDDEN)
+                     && lv_obj_get_height(ov_parent) >= UI_SCREEN_H;
+    if (ov_active && scroller) {
+        drawn_y = lv_obj_get_scroll_y(scroller);
+    } else if (!ov_active && overlay_scroller) {
+        overlay_drawn_y = lv_obj_get_scroll_y(overlay_scroller);
+    }
+
+    lv_obj_t *target = ov_active ? overlay_scroller : scroller;
+    int *p_drawn_y = ov_active ? &overlay_drawn_y : &drawn_y;
+    if (!target) {
         return;
     }
-    int y = lv_obj_get_scroll_y(scroller), dy = drawn_y - y;
+    int y = lv_obj_get_scroll_y(target), dy = *p_drawn_y - y;
     lv_area_t v;
-    lv_obj_get_coords(scroller, &v);
-    if (dy == 0 || rv.running || lv_obj_get_screen(scroller) != lv_screen_active()
+    lv_obj_get_coords(target, &v);
+    if (dy == 0 || rv.running
+            || (!ov_active && lv_obj_get_screen(target) != lv_screen_active())
             || !lv_area_intersect(&v, &v, &full)) {
-        drawn_y = y;
+        *p_drawn_y = y;
         return;
     }
-    drawn_y = y;
+    *p_drawn_y = y;
     int h = lv_area_get_height(&v), own = -1;
     if (LV_ABS(dy) >= h * 3 / 4) {
         return;
@@ -218,12 +234,14 @@ static void refresh_starts(lv_event_t *e)
     if (own < 0) {
         return;
     }
-    // Things of the top layers over the scroller would be shifted too
+    // Things drawn above the scroller would be shifted too
     lv_area_t over[6];
     int overs = 0;
     lv_obj_t *layers[] = { lv_layer_top(), lv_layer_sys() };
+    int32_t ov_idx = ov_active ? lv_obj_get_index(ov_parent) : -1;
     for (int l = 0; l < 2; l++) {
-        for (uint32_t i = 0; i < lv_obj_get_child_count(layers[l]); i++) {
+        uint32_t start = (ov_active && l == 0 && ov_idx >= 0) ? (uint32_t)(ov_idx + 1) : 0;
+        for (uint32_t i = start; i < lv_obj_get_child_count(layers[l]); i++) {
             lv_obj_t *o = lv_obj_get_child(layers[l], i);
             lv_area_t a;
             lv_obj_get_coords(o, &a);
@@ -264,19 +282,32 @@ static void refresh_starts(lv_event_t *e)
 
 static void scroller_deleted(lv_event_t *e)
 {
-    if (scroller == lv_event_get_target_obj(e)) {
+    lv_obj_t *obj = lv_event_get_target_obj(e);
+    if (scroller == obj) {
         scroller = NULL;
+    }
+    if (overlay_scroller == obj) {
+        overlay_scroller = NULL;
     }
 }
 
-lv_obj_t *motion_scroller_create(lv_obj_t *parent)
+static void ensure_hooked(void)
 {
-    static bool hooked;
     if (!hooked) {
         lv_display_add_event_cb(lv_display_get_default(), refresh_starts, LV_EVENT_REFR_START, NULL);
         hooked = true;
     }
-    uint32_t sheet_col = ui_night_is_enabled() ? UI_COLOR_SURFACE : 0xE9EFEE;
+}
+
+uint32_t motion_scroller_bg_color(void)
+{
+    return ui_night_is_enabled() ? UI_COLOR_BG : 0xE9EFEE;
+}
+
+lv_obj_t *motion_scroller_create(lv_obj_t *parent)
+{
+    ensure_hooked();
+    uint32_t sheet_col = motion_scroller_bg_color();
     lv_obj_t *sheet = lv_obj_create(parent);
     lv_obj_remove_style_all(sheet);
     lv_obj_set_width(sheet, lv_pct(100));
@@ -298,6 +329,21 @@ lv_obj_t *motion_scroller_create(lv_obj_t *parent)
     scroller = s;
     drawn_y = 0;
     return s;
+}
+
+void motion_overlay_scroller_register(lv_obj_t *s)
+{
+    ensure_hooked();
+    overlay_scroller = s;
+    overlay_drawn_y = s ? lv_obj_get_scroll_y(s) : 0;
+    if (s) {
+        lv_obj_add_event_cb(s, scroller_deleted, LV_EVENT_DELETE, NULL);
+    }
+}
+
+void motion_overlay_scroller_reset(void)
+{
+    overlay_drawn_y = overlay_scroller ? lv_obj_get_scroll_y(overlay_scroller) : 0;
 }
 
 uint32_t motion_shift_time(void)

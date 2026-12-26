@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "bsp/esp-bsp.h"
+#include "hub_events.h"
 #include "ui/island.h"
 #include "ui/launcher.h"
 #include "ui/notif_shade.h"
@@ -39,8 +40,8 @@ static const ui_palette_t palettes[2] = {
     [1] = {     // Night
         .bg           = 0x0F1C23,
         .surface      = 0x1A2B34,
-        .track        = 0x283D47,
-        .accent       = 0x1E82A6,
+        .track        = 0x2E4754,
+        .accent       = 0x258FB5,
         .text         = 0xEAF2F4,
         .text_dim     = 0xB4C7D0,
         .icon_off     = 0x627C88,
@@ -206,6 +207,7 @@ static void apply_night_state(bool on)
     quick_panel_apply_theme();
     notif_shade_apply_theme();
     recents_apply_theme();
+    hub_events_post(HUB_EVT_THEME_CHANGED, on ? 1 : 0);
 }
 
 static bool hour_is_night(int hour)
@@ -234,7 +236,11 @@ void ui_look_mode_set(ui_look_mode_t mode)
     }
 
     bool want_night = (mode == UI_LOOK_NIGHT) || (mode == UI_LOOK_AUTO && last_hour >= 0 && hour_is_night(last_hour));
+    bool changed = (want_night != night_mode);
     apply_night_state(want_night);
+    if (!changed) {
+        hub_events_post(HUB_EVT_THEME_CHANGED, night_mode ? 1 : 0);
+    }
     quick_panel_refresh();
 }
 
@@ -431,10 +437,10 @@ void ui_glass_style(lv_obj_t *obj)
 
 void ui_solid_card_style(lv_obj_t *obj)
 {
-    lv_obj_set_style_bg_color(obj, lv_color_hex(night_mode ? 0x223642 : 0xFFFFFF), 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(night_mode ? UI_COLOR_SURFACE : 0xFFFFFF), 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(obj, 1, 0);
-    lv_obj_set_style_border_color(obj, lv_color_hex(night_mode ? 0x324956 : 0xD4E0E2), 0);
+    lv_obj_set_style_border_color(obj, lv_color_hex(night_mode ? 0x2E4754 : 0xD4E0E2), 0);
     lv_obj_set_style_border_opa(obj, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(obj, 20, 0);
 }

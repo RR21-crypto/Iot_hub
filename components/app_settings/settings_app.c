@@ -1,7 +1,7 @@
 /*
  * Settings: a menu with one page per topic. WiFi (scan, connect, forget), display and sound,
  * firmware update over WiFi (OTA), MicroSD and storage, board info.
- * Every page fits on the screen, so there is no slow full-screen scrolling.
+ * Scrollable lists (Display & Sound, WiFi scan results) use motion_scroller for 60 fps scrolling.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -28,6 +28,8 @@ typedef enum { PAGE_WIFI, PAGE_DISPLAY, PAGE_UPDATE, PAGE_STORAGE, PAGE_SYSTEM, 
 static lv_obj_t *root;
 static page_t page;
 static lv_obj_t *display_list;
+static bool built_night;
+static ui_look_mode_t built_look;
 static lv_obj_t *menu_state[PAGE_COUNT];
 static lv_obj_t *lbl_wifi;
 static lv_obj_t *btn_scan;
@@ -293,19 +295,7 @@ static void switch_create(lv_obj_t *parent, const char *name, const char *hint, 
 }
 
 static void display_page(void);
-
-static void rebuild_display_async(void *unused)
-{
-    if (page == PAGE_DISPLAY && root) {
-        int32_t sy = display_list ? lv_obj_get_scroll_y(display_list) : 0;
-        display_list = NULL;
-        lv_obj_clean(root);
-        display_page();
-        if (sy > 0 && display_list) {
-            lv_obj_scroll_to_y(display_list, sy, LV_ANIM_OFF);
-        }
-    }
-}
+static void rebuild_display_async(void *unused);
 
 static void look_mode_clicked(lv_event_t *e)
 {
@@ -324,6 +314,8 @@ static void sleep_timeout_clicked(lv_event_t *e)
 
 static void display_page(void)
 {
+    built_night = ui_night_is_enabled();
+    built_look = ui_look_mode_get();
     lv_obj_set_style_pad_all(root, 0, 0);
     display_list = motion_scroller_create(root);
     lv_obj_set_flex_flow(display_list, LV_FLEX_FLOW_COLUMN);
@@ -569,6 +561,28 @@ static void show_menu(void)
     update_menu();
 }
 
+static void rebuild_display_async(void *unused)
+{
+    (void)unused;
+    if (!root || dialog) {
+        return;
+    }
+    if (page == PAGE_DISPLAY) {
+        int32_t sy = display_list ? lv_obj_get_scroll_y(display_list) : 0;
+        display_list = NULL;
+        lv_obj_clean(root);
+        display_page();
+        if (sy > 0 && display_list) {
+            lv_obj_scroll_to_y(display_list, sy, LV_ANIM_OFF);
+        }
+    } else if (page == PAGE_MENU) {
+        show_menu();
+    } else if (page == PAGE_UPDATE || page == PAGE_STORAGE || page == PAGE_SYSTEM) {
+        lv_obj_clean(root);
+        pages[page].build();
+    }
+}
+
 /* ---------- app callbacks ---------- */
 
 static void settings_create(lv_obj_t *parent)
@@ -618,6 +632,10 @@ static void settings_destroy(void)
 
 static void settings_tick(void)
 {
+    if (page == PAGE_DISPLAY && root
+            && (built_night != ui_night_is_enabled() || built_look != ui_look_mode_get())) {
+        lv_async_call(rebuild_display_async, NULL);
+    }
     update_menu();
     update_wifi();
     update_ota();
@@ -634,6 +652,11 @@ static void settings_event(hub_event_id_t event, int arg)
     case HUB_EVT_WIFI_UP:
     case HUB_EVT_WIFI_DOWN:
         settings_tick();
+        break;
+    case HUB_EVT_THEME_CHANGED:
+        if (root && !dialog) {
+            lv_async_call(rebuild_display_async, NULL);
+        }
         break;
     default:
         break;

@@ -385,7 +385,7 @@ static void render_content(void)
     if (!s.list) {
         return;
     }
-    uint32_t sheet_col = ui_night_is_enabled() ? UI_COLOR_SURFACE : 0xE9EFEE;
+    uint32_t sheet_col = motion_scroller_bg_color();
     lv_obj_t *sheet = lv_obj_get_parent(s.list);
     if (sheet) {
         lv_obj_set_style_bg_color(sheet, lv_color_hex(sheet_col), 0);
@@ -498,6 +498,7 @@ static void store_event(hub_event_id_t event, int arg)
     case HUB_EVT_SD_CHANGED:
     case HUB_EVT_WIFI_UP:
     case HUB_EVT_WIFI_DOWN:
+    case HUB_EVT_THEME_CHANGED:
         schedule_rebuild();
         break;
     default:

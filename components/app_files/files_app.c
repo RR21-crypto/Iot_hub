@@ -809,7 +809,7 @@ static void render_browser(void)
         lv_obj_add_flag(f.btn_up, LV_OBJ_FLAG_HIDDEN);
     }
 
-    uint32_t sheet_col = ui_night_is_enabled() ? UI_COLOR_SURFACE : 0xE9EFEE;
+    uint32_t sheet_col = motion_scroller_bg_color();
     lv_obj_t *sheet = lv_obj_get_parent(f.list);
     if (sheet) {
         lv_obj_set_style_bg_color(sheet, lv_color_hex(sheet_col), 0);
@@ -819,7 +819,7 @@ static void render_browser(void)
     lv_obj_scroll_to_y(f.list, 0, LV_ANIM_OFF);
 
     if (f.kind == ROOT_SD && !sd_svc_is_mounted()) {
-        lv_obj_t *card = ui_card_create(f.list, "MicroSD not mounted");
+        lv_obj_t *card = ui_solid_card_create(f.list, "MicroSD not mounted");
         lv_obj_t *hint = lv_label_create(card);
         lv_obj_set_width(hint, lv_pct(100));
         lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
@@ -862,7 +862,7 @@ static void render_browser(void)
         lv_obj_set_style_pad_column(row, 12, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
         lv_obj_add_event_cb(row, entry_clicked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
 
         const char *sym = LV_SYMBOL_FILE;
@@ -1038,6 +1038,7 @@ static void files_event(hub_event_id_t event, int arg)
         schedule_rebuild();
         break;
     case HUB_EVT_STORE_CHANGED:
+    case HUB_EVT_THEME_CHANGED:
         schedule_rebuild();
         break;
     default:

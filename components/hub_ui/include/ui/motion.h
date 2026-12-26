@@ -39,6 +39,21 @@ void motion_reveal_side(bool from_right);
 lv_obj_t *motion_scroller_create(lv_obj_t *parent);
 
 /**
+ * @brief Opaque sheet background color matching the active Day/Night look
+ */
+uint32_t motion_scroller_bg_color(void);
+
+/**
+ * @brief Register a top-layer scrollable list (e.g. Notification Shade) for framebuffer fast scroll
+ */
+void motion_overlay_scroller_register(lv_obj_t *s);
+
+/**
+ * @brief Sync the overlay scroller's cached scroll offset (call when opening the overlay)
+ */
+void motion_overlay_scroller_reset(void);
+
+/**
  * @brief Time spent on shifting since the last call, in us (for measuring)
  */
 uint32_t motion_shift_time(void);

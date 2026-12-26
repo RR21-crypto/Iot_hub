@@ -729,7 +729,7 @@ static void show_profiles(void)
         lv_obj_set_style_pad_column(row, 8, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
         lv_obj_add_event_cb(row, prof_select_clicked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
 
         lv_obj_t *name = lv_label_create(row);
@@ -827,7 +827,7 @@ static void show_key_editor(int key_idx)
         lv_obj_set_style_pad_column(row, 12, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
         lv_obj_add_event_cb(row, preset_picked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
 
         lv_obj_t *ic = lv_label_create(row);
@@ -1184,6 +1184,19 @@ static void deck_event(hub_event_id_t event, int arg)
         }
         if (d.view == VIEW_DECK && d.root) {
             show_deck();
+        }
+        break;
+    case HUB_EVT_THEME_CHANGED:
+        if (d.root) {
+            if (d.view == VIEW_SETUP) {
+                show_setup();
+            } else if (d.view == VIEW_PROFILES) {
+                show_profiles();
+            } else if (d.view == VIEW_EDIT_KEY) {
+                show_key_editor(d.edit_key_idx);
+            } else {
+                show_deck();
+            }
         }
         break;
     default:

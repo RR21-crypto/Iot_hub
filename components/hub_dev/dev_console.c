@@ -303,9 +303,19 @@ static void cmd_frames(const char *args)
     printf("@@ok\n");
 }
 
+static void cmd_sleep(const char *args)
+{
+    (void)args;
+    bsp_display_lock(0);
+    ui_screen_off();
+    bsp_display_unlock();
+    printf("@@ok\n");
+}
+
 static const console_cmd_t builtin[] = {
     { "say",   cmd_say },
     { "look",  cmd_look },
+    { "sleep", cmd_sleep },
     { "frames", cmd_frames },
     { "help",  cmd_help },
     { "tap",   cmd_tap },
