@@ -161,26 +161,15 @@ ridge_page_t *ridge_page_begin(bool soft)
 }
 
 // Distance to the edge of a rounded box (negative inside) and the direction outwards.
-// Corners are superellipses with exponent e; 2 = circle.
-static float edge(float px, float py, int x, int y, int w, int h, float r, float e, float *nx, float *ny)
+static float edge(float px, float py, int x, int y, int w, int h, float r, float *nx, float *ny)
 {
     float dx = px - (x + w / 2.0f), dy = py - (y + h / 2.0f);
     float qx = fabsf(dx) - w / 2.0f + r, qy = fabsf(dy) - h / 2.0f + r;
     float sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
     if (qx > 0 && qy > 0) {
-        float m, ax, ay;
-        if (e == 2) {
-            m = sqrtf(qx * qx + qy * qy);
-            ax = qx;
-            ay = qy;
-        } else {
-            ax = powf(qx, e - 1);
-            ay = powf(qy, e - 1);
-            m = powf(ax * qx + ay * qy, 1 / e);
-        }
-        float l = sqrtf(ax * ax + ay * ay);
-        *nx = sx * ax / l;
-        *ny = sy * ay / l;
+        float m = sqrtf(qx * qx + qy * qy);
+        *nx = sx * qx / m;
+        *ny = sy * qy / m;
         return m - r;
     }
     *nx = qx > qy ? sx : 0;
@@ -220,18 +209,17 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
     }
     const float opa = styles[mode][type].opa, depth = styles[mode][type].depth;
     int half = LV_MIN(w, h) / 2;
-    bool pill = radius >= half - 1;
-    float r = pill ? half : LV_MIN(radius * 1.22f, half), e = pill ? 2 : 2.7f;
+    float r = LV_MIN((float)radius, (float)half);
 
     for (int j = LV_MAX(0, y - SHADOW); j < LV_MIN(N, y + h + SHADOW + SHADOW_DROP); j++) {
         for (int i = LV_MAX(0, x - SHADOW); i < LV_MIN(N, x + w + SHADOW); i++) {
             uint8_t *o = p->out + (j * N + i) * 3;
             float nx, ny, v[3];
-            float d = edge(i + 0.5f, j + 0.5f, x, y, w, h, r, e, &nx, &ny);
+            float d = edge(i + 0.5f, j + 0.5f, x, y, w, h, r, &nx, &ny);
             float cover = clamp01(0.5f - d);
             if (cover < 1) {
                 float ux, uy;
-                float s = edge(i + 0.5f, j + 0.5f - SHADOW_DROP, x, y, w, h, r, e, &ux, &uy);
+                float s = edge(i + 0.5f, j + 0.5f - SHADOW_DROP, x, y, w, h, r, &ux, &uy);
                 float k = clamp01(1 - s / 20);
                 float dark = 1 - shadow_opa * k * k;
                 for (int c = 0; c < 3; c++) {
@@ -254,7 +242,9 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
             float line = clamp01(1 - fabsf(d + 0.9f) / 1.05f);
             float rim = 0;
             if (line > 0) {
-                rim = line * rim_k * (0.16f + 0.84f * powf(LV_MAX(0, light), 1.4f) + 0.42f * powf(LV_MAX(0, -light), 2.5f));
+                float lp = light > 0 ? light : 0;
+                float ln = light < 0 ? -light : 0;
+                rim = line * rim_k * (0.16f + 0.84f * lp * sqrtf(lp) + 0.42f * ln * ln * sqrtf(ln));
                 rim = LV_MIN(1, rim);
             }
             float inner = t * t * t * (light > 0 ? 0.20f : 0.10f) * light * rim_k;
@@ -374,7 +364,7 @@ void ridge_draw_async(lv_image_dsc_t *(*draw)(void), void (*done)(lv_image_dsc_t
 {
     if (!draw_queue) {
         draw_queue = xQueueCreate(8, sizeof(job_t));
-        if (!draw_queue || xTaskCreateWithCaps(draw_worker, "ridge", 8192, NULL, 1, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
+        if (!draw_queue || xTaskCreateWithCaps(draw_worker, "ridge", 8192, NULL, 2, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
             ESP_LOGE(TAG, "no memory for the drawing worker");
             if (draw_queue) {
                 vQueueDelete(draw_queue);

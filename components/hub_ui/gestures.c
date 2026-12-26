@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include "app_sm.h"
 #include "ui/gestures.h"
+#include "ui/launcher.h"
 #include "ui/quick_panel.h"
 #include "ui/recents.h"
 #include "ui/ui_common.h"
@@ -13,12 +14,13 @@
 #define EDGE_BOTTOM     44          // generous thumb zone above the bottom bezel
 #define EDGE_SIDE       24
 #define DIST_VERTICAL   32          // how far it has to go
+#define DIST_HOME_SWIPE 40          // horizontal thumb swipe between Home pages
 #define DIST_BACK       60
 #define BUBBLE          48
 #define HOLD_MS         220         // finger rests this long after swiping up: recent apps
 #define HOLD_MOVE       18          // tolerates natural thumb jitter while holding still
 
-typedef enum { EDGE_NONE, TOP, BOTTOM, LEFT, RIGHT } edge_t;
+typedef enum { EDGE_NONE, TOP, BOTTOM, LEFT, RIGHT, HOME_SWIPE } edge_t;
 
 static lv_indev_t *touch;
 static lv_timer_t *timer;           // runs only while a finger that started at an edge is down
@@ -127,6 +129,20 @@ static void poll(lv_timer_t *t)
             }
         }
         break;
+    case HOME_SWIPE:
+        if (abs(dx) >= DIST_HOME_SWIPE && abs(dx) > abs(dy)) {
+            lv_indev_wait_release(touch);
+            finish();
+            int pg = launcher_current_page();
+            if (dx < 0 && pg + 1 < launcher_page_count()) {
+                launcher_set_page(pg + 1);
+            } else if (dx > 0 && pg > 0) {
+                launcher_set_page(pg - 1);
+            }
+        } else if (abs(dy) > 36 && abs(dy) > abs(dx)) {
+            finish();
+        }
+        break;
     default:
         if (lv_obj_has_flag(bubble, LV_OBJ_FLAG_HIDDEN) && abs(dy) > 24 && abs(dy) > abs(dx)) {
             finish();               // scrolling along the edge
@@ -154,6 +170,8 @@ static void pressed(lv_event_t *e)
         edge = LEFT;
     } else if (start.x >= UI_SCREEN_W - EDGE_SIDE && app && !panel) {
         edge = RIGHT;
+    } else if (!app && !panel && launcher_can_swipe()) {
+        edge = HOME_SWIPE;
     } else {
         return;
     }

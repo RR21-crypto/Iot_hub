@@ -30,8 +30,6 @@ static struct {
     uint32_t open_id;       // note to open on the next show_editor() call
 } n;
 
-static char text_buf[NOTES_MAX_LEN];
-
 static void show_editor(void *unused);
 
 static void open_clicked(lv_event_t *e)
@@ -172,8 +170,14 @@ static void show_editor(void *unused)
     lv_obj_set_style_text_color(n.textarea, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_textarea_set_max_length(n.textarea, NOTES_MAX_LEN - 1);
     lv_textarea_set_placeholder_text(n.textarea, "The first line becomes the title...");
-    if (n.id && notes_store_load(n.id, text_buf, sizeof(text_buf)) == ESP_OK) {
-        lv_textarea_set_text(n.textarea, text_buf);
+    if (n.id) {
+        char *buf = heap_caps_malloc(NOTES_MAX_LEN, MALLOC_CAP_SPIRAM);
+        if (buf) {
+            if (notes_store_load(n.id, buf, NOTES_MAX_LEN) == ESP_OK) {
+                lv_textarea_set_text(n.textarea, buf);
+            }
+            free(buf);
+        }
     }
     lv_obj_add_event_cb(n.textarea, text_clicked, LV_EVENT_CLICKED, NULL);
 

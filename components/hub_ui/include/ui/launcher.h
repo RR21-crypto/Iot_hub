@@ -24,6 +24,10 @@ void launcher_last_icon(lv_area_t *area);
 
 int launcher_page_count(void);
 
+int launcher_current_page(void);
+
+bool launcher_can_swipe(void);
+
 void launcher_set_page(int page);
 
 void launcher_apply_theme(void);

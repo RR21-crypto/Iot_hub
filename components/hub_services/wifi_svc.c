@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "esp_check.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
@@ -315,10 +316,14 @@ esp_err_t wifi_svc_scan_start(void)
 
 int wifi_svc_scan_results(wifi_svc_ap_t *out, int max)
 {
-    static wifi_ap_record_t records[WIFI_SVC_MAX_APS];
+    wifi_ap_record_t *records = heap_caps_malloc(WIFI_SVC_MAX_APS * sizeof(wifi_ap_record_t), MALLOC_CAP_SPIRAM);
+    if (!records) {
+        return 0;
+    }
     uint16_t n = WIFI_SVC_MAX_APS;
     scan_results_unread = false;
     if (esp_wifi_scan_get_ap_records(&n, records) != ESP_OK) {
+        free(records);
         return 0;
     }
     // Records come sorted by signal strength; keep the first of each name
@@ -337,6 +342,7 @@ int wifi_svc_scan_results(wifi_svc_ap_t *out, int max)
         out[count].secure = records[i].authmode != WIFI_AUTH_OPEN;
         count++;
     }
+    free(records);
     // Resume reconnecting to the saved network if we are not connected
     if (radio_on && status.state != WIFI_SVC_CONNECTED && has_saved_network()) {
         esp_timer_stop(retry_timer);
