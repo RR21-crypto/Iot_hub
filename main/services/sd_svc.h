@@ -20,6 +20,7 @@ typedef enum {
     SD_STATE_BUSY,
     SD_STATE_EJECTED,
     SD_STATE_NEEDS_FAT32,
+    SD_STATE_UNREADABLE,
     SD_STATE_ERROR,
 } sd_state_t;
 
@@ -43,6 +44,7 @@ esp_err_t sd_svc_mount(bool wait);
 
 /**
  * @brief Safely eject the card: block new opens, wait for active I/O, unmount.
+ *        Returns ESP_ERR_TIMEOUT and stays mounted if active I/O does not finish in time.
  */
 esp_err_t sd_svc_eject(bool wait);
 
@@ -53,7 +55,7 @@ bool sd_svc_io_begin(void);
 void sd_svc_io_end(void);
 
 /**
- * @brief Copy current SD status snapshot.
+ * @brief Copy current SD status snapshot (non-blocking, never runs FATFS under lock).
  */
 void sd_svc_get_status(sd_status_t *out);
 

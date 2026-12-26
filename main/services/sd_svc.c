@@ -1,5 +1,5 @@
 /*
- * MicroSD service (1-bit SDMMC, dedicated worker task, clock fallback, safe eject).
+ * MicroSD service (1-bit SDMMC, dedicated worker task, clock fallback, lease-safe eject).
  */
 #include <errno.h>
 #include <inttypes.h>
@@ -29,11 +29,13 @@ static const char *TAG = "sd_svc";
 #define SD_WORKER_STACK         6144
 #define SD_WORKER_PRIO          3
 #define SD_HEALTH_POLL_MS       2500
+#define SD_HEALTH_FAIL_LIMIT    3
 #define SD_EJECT_WAIT_MS        3000
 
 typedef enum {
     SD_REQ_MOUNT,
     SD_REQ_EJECT,
+    SD_REQ_FINISH_REMOVAL,
 } sd_req_kind_t;
 
 typedef struct {
@@ -48,6 +50,8 @@ static sdmmc_card_t *card;
 static sd_status_t cur_status = { .state = SD_STATE_NO_CARD };
 static int io_active;
 static bool ejecting;
+static bool removal_pending;
+static int health_fail_streak;
 
 static const uint32_t freqs_khz[] = { 20000, 10000, 4000 };
 
@@ -59,26 +63,25 @@ const char *sd_state_name(sd_state_t state)
     case SD_STATE_BUSY:        return "busy";
     case SD_STATE_EJECTED:     return "ejected";
     case SD_STATE_NEEDS_FAT32: return "needs_fat32";
+    case SD_STATE_UNREADABLE:  return "unreadable";
     case SD_STATE_ERROR:       return "error";
     default:                   return "?";
     }
 }
 
-static void refresh_space_locked(void)
+/* Query FATFS free space WITHOUT holding state_lock (avoids stalling UI/Settings). */
+static void read_space_unlocked(uint64_t *total_out, uint64_t *free_out)
 {
-    if (!card) {
-        cur_status.total_bytes = 0;
-        cur_status.free_bytes = 0;
-        return;
-    }
+    *total_out = 0;
+    *free_out = 0;
     FATFS *fs = NULL;
     DWORD free_clust = 0;
     if (f_getfree("0:", &free_clust, &fs) == FR_OK && fs) {
         uint64_t sect_size = fs->ssize ? fs->ssize : 512;
         uint64_t total_sect = (uint64_t)(fs->n_fatent - 2) * fs->csize;
         uint64_t free_sect = (uint64_t)free_clust * fs->csize;
-        cur_status.total_bytes = total_sect * sect_size;
-        cur_status.free_bytes = free_sect * sect_size;
+        *total_out = total_sect * sect_size;
+        *free_out = free_sect * sect_size;
     }
 }
 
@@ -99,16 +102,59 @@ static void ensure_dirs(void)
     }
 }
 
-static esp_err_t do_unmount(sd_state_t next_state)
+/*
+ * Probe boot sector at 4 MHz after FATFS mount failed at all clocks (B7):
+ * report SD_STATE_NEEDS_FAT32 ONLY if sector 0 reads cleanly and clearly shows another FS (e.g. exFAT/NTFS).
+ */
+static sd_state_t classify_fs_failure(const sdmmc_slot_config_t *slot_cfg)
+{
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.max_freq_khz = 4000;
+    sdmmc_card_t *probe = calloc(1, sizeof(sdmmc_card_t));
+    uint8_t *sec0 = heap_caps_malloc(512, MALLOC_CAP_DMA);
+    sd_state_t result = SD_STATE_UNREADABLE;
+
+    if (!probe || !sec0) {
+        free(probe);
+        free(sec0);
+        return SD_STATE_UNREADABLE;
+    }
+
+    if (sdmmc_host_init() == ESP_OK) {
+        if (sdmmc_host_init_slot(host.slot, slot_cfg) == ESP_OK
+                && sdmmc_card_init(&host, probe) == ESP_OK
+                && sdmmc_read_sectors(probe, sec0, 0, 1) == ESP_OK) {
+            bool valid_sig = (sec0[510] == 0x55 && sec0[511] == 0xAA);
+            bool is_exfat_vbr = (memcmp(sec0 + 3, "EXFAT   ", 8) == 0);
+            uint8_t p0_type = sec0[446 + 4];
+            bool is_non_fat_mbr = (p0_type == 0x07 || p0_type == 0xEE || p0_type == 0x83);
+            if (valid_sig && (is_exfat_vbr || is_non_fat_mbr)) {
+                result = SD_STATE_NEEDS_FAT32;
+            }
+        }
+        sdmmc_host_deinit();
+    }
+
+    free(sec0);
+    free(probe);
+    return result;
+}
+
+static esp_err_t do_eject(void)
 {
     xSemaphoreTake(state_lock, portMAX_DELAY);
+    if (!card) {
+        xSemaphoreGive(state_lock);
+        return ESP_OK;  // stay NO_CARD / EJECTED; never report "ejected" when no card was mounted
+    }
     ejecting = true;
     xSemaphoreGive(state_lock);
 
     int waited = 0;
+    int busy = 0;
     while (waited < SD_EJECT_WAIT_MS) {
         xSemaphoreTake(state_lock, portMAX_DELAY);
-        int busy = io_active;
+        busy = io_active;
         xSemaphoreGive(state_lock);
         if (busy == 0) {
             break;
@@ -117,22 +163,54 @@ static esp_err_t do_unmount(sd_state_t next_state)
         waited += 20;
     }
 
-    esp_err_t err = ESP_OK;
-    if (card) {
-        err = esp_vfs_fat_sdcard_unmount(SD_SVC_MOUNT_POINT, card);
-        card = NULL;
-        ESP_LOGI(TAG, "unmounted (%s) -> %s", esp_err_to_name(err), sd_state_name(next_state));
-    }
-
     xSemaphoreTake(state_lock, portMAX_DELAY);
+    busy = io_active;
+    if (busy > 0) {
+        // B5: refuse to free FATFS/card under active I/O; stay mounted and report timeout
+        ejecting = false;
+        cur_status.state = SD_STATE_BUSY;
+        xSemaphoreGive(state_lock);
+        ESP_LOGW(TAG, "eject timed out with %d active I/O lease(s); staying mounted", busy);
+        return ESP_ERR_TIMEOUT;
+    }
+    sdmmc_card_t *old_card = card;
+    card = NULL;
     ejecting = false;
-    cur_status.state = next_state;
+    removal_pending = false;
+    health_fail_streak = 0;
+    cur_status.state = SD_STATE_EJECTED;
     cur_status.freq_khz = 0;
     cur_status.total_bytes = 0;
     cur_status.free_bytes = 0;
     cur_status.card_name[0] = '\0';
     xSemaphoreGive(state_lock);
+
+    esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_SVC_MOUNT_POINT, old_card);
+    ESP_LOGI(TAG, "ejected safely (%s)", esp_err_to_name(err));
     return err;
+}
+
+static void finish_surprise_removal(void)
+{
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    if (!card || !removal_pending || io_active > 0) {
+        xSemaphoreGive(state_lock);
+        return;
+    }
+    sdmmc_card_t *old_card = card;
+    card = NULL;
+    removal_pending = false;
+    ejecting = false;
+    health_fail_streak = 0;
+    cur_status.state = SD_STATE_NO_CARD;
+    cur_status.freq_khz = 0;
+    cur_status.total_bytes = 0;
+    cur_status.free_bytes = 0;
+    cur_status.card_name[0] = '\0';
+    xSemaphoreGive(state_lock);
+
+    esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_SVC_MOUNT_POINT, old_card);
+    ESP_LOGW(TAG, "surprise removal unmount completed (%s)", esp_err_to_name(err));
 }
 
 static esp_err_t do_mount(void)
@@ -141,12 +219,16 @@ static esp_err_t do_mount(void)
         ESP_LOGE(TAG, "refusing SD mount before LCD ST7701 commands are locked");
         return ESP_ERR_INVALID_STATE;
     }
-    if (card) {
+
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    bool already = (card != NULL);
+    xSemaphoreGive(state_lock);
+    if (already) {
         return ESP_OK;
     }
 
     const esp_vfs_fat_sdmmc_mount_config_t mount_cfg = {
-        .format_if_mount_failed = false,    // never auto-format without explicit confirmation
+        .format_if_mount_failed = false,    // never auto-format without explicit user confirmation
         .max_files = 6,
         .allocation_unit_size = 16 * 1024,
     };
@@ -161,32 +243,35 @@ static esp_err_t do_mount(void)
 
     esp_err_t last_err = ESP_FAIL;
     uint32_t mounted_freq = 0;
+    sdmmc_card_t *new_card = NULL;
 
+    // B7: try all lower clocks (20 -> 10 -> 4 MHz) even on ESP_FAIL before diagnosing FS
     for (size_t i = 0; i < sizeof(freqs_khz) / sizeof(freqs_khz[0]); i++) {
         sdmmc_host_t host = SDMMC_HOST_DEFAULT();
         host.max_freq_khz = freqs_khz[i];
-        sdmmc_card_t *new_card = NULL;
+        sdmmc_card_t *cand = NULL;
 
-        esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_SVC_MOUNT_POINT, &host, &slot_cfg, &mount_cfg, &new_card);
+        esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_SVC_MOUNT_POINT, &host, &slot_cfg, &mount_cfg, &cand);
         if (err == ESP_OK) {
-            card = new_card;
+            new_card = cand;
             mounted_freq = freqs_khz[i];
             last_err = ESP_OK;
             break;
         }
         last_err = err;
         ESP_LOGW(TAG, "SD mount at %lu kHz failed: %s", (unsigned long)freqs_khz[i], esp_err_to_name(err));
-        if (err == ESP_FAIL) {
-            // Card answered SDMMC init, but FATFS rejected filesystem (commonly exFAT on >32 GB cards)
-            break;
-        }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 
-    if (last_err != ESP_OK) {
-        sd_state_t st = (last_err == ESP_FAIL) ? SD_STATE_NEEDS_FAT32
-                        : (last_err == ESP_ERR_TIMEOUT || last_err == ESP_ERR_INVALID_RESPONSE)
-                          ? SD_STATE_NO_CARD : SD_STATE_ERROR;
+    if (last_err != ESP_OK || !new_card) {
+        sd_state_t st;
+        if (last_err == ESP_FAIL) {
+            st = classify_fs_failure(&slot_cfg);
+        } else if (last_err == ESP_ERR_TIMEOUT || last_err == ESP_ERR_INVALID_RESPONSE) {
+            st = SD_STATE_NO_CARD;
+        } else {
+            st = SD_STATE_ERROR;
+        }
         xSemaphoreTake(state_lock, portMAX_DELAY);
         cur_status.state = st;
         cur_status.freq_khz = 0;
@@ -195,32 +280,45 @@ static esp_err_t do_mount(void)
         return last_err;
     }
 
+    // M3 & M5: create directories and read free space BEFORE publishing `card` or taking state_lock
     ensure_dirs();
+    uint64_t total_b = 0, free_b = 0;
+    read_space_unlocked(&total_b, &free_b);
 
     xSemaphoreTake(state_lock, portMAX_DELAY);
+    card = new_card;
+    removal_pending = false;
+    ejecting = false;
+    health_fail_streak = 0;
     cur_status.state = SD_STATE_MOUNTED;
     cur_status.freq_khz = mounted_freq;
-    snprintf(cur_status.card_name, sizeof(cur_status.card_name), "%.15s", card->cid.name);
-    refresh_space_locked();
-    uint64_t free_mb = cur_status.free_bytes / (1024 * 1024);
-    uint64_t total_mb = cur_status.total_bytes / (1024 * 1024);
+    cur_status.total_bytes = total_b;
+    cur_status.free_bytes = free_b;
+    snprintf(cur_status.card_name, sizeof(cur_status.card_name), "%.15s", new_card->cid.name);
     xSemaphoreGive(state_lock);
 
     ESP_LOGI(TAG, "SD mounted: '%s' @ %lu kHz, %llu/%llu MB free",
              cur_status.card_name, (unsigned long)mounted_freq,
-             (unsigned long long)free_mb, (unsigned long long)total_mb);
+             (unsigned long long)(free_b / (1024 * 1024)),
+             (unsigned long long)(total_b / (1024 * 1024)));
     return ESP_OK;
 }
 
 static void sd_worker_task(void *arg)
 {
-    // Attempt one mount at boot (non-fatal if no card is inserted)
     do_mount();
 
     while (true) {
         sd_req_t req;
         if (xQueueReceive(req_queue, &req, pdMS_TO_TICKS(SD_HEALTH_POLL_MS)) == pdTRUE) {
-            esp_err_t res = (req.kind == SD_REQ_MOUNT) ? do_mount() : do_unmount(SD_STATE_EJECTED);
+            esp_err_t res = ESP_OK;
+            if (req.kind == SD_REQ_MOUNT) {
+                res = do_mount();
+            } else if (req.kind == SD_REQ_EJECT) {
+                res = do_eject();
+            } else if (req.kind == SD_REQ_FINISH_REMOVAL) {
+                finish_surprise_removal();
+            }
             if (req.result) {
                 *req.result = res;
             }
@@ -230,18 +328,38 @@ static void sd_worker_task(void *arg)
             continue;
         }
 
-        // Periodic health check while mounted (skip if an I/O transfer is active)
-        if (card) {
+        // M4: acquire an internal check lease atomically so I/O cannot race sdmmc_get_status(),
+        // and require SD_HEALTH_FAIL_LIMIT consecutive failures before marking surprise removal.
+        sdmmc_card_t *chk_card = NULL;
+        xSemaphoreTake(state_lock, portMAX_DELAY);
+        if (card && io_active == 0 && !ejecting && !removal_pending) {
+            io_active = 1;
+            chk_card = card;
+        }
+        xSemaphoreGive(state_lock);
+
+        if (chk_card) {
+            esp_err_t st = sdmmc_get_status(chk_card);
+            bool trigger_remove = false;
             xSemaphoreTake(state_lock, portMAX_DELAY);
-            bool idle = (io_active == 0 && !ejecting);
-            xSemaphoreGive(state_lock);
-            if (idle) {
-                esp_err_t st = sdmmc_get_status(card);
-                if (st != ESP_OK) {
-                    ESP_LOGW(TAG, "SD surprise removal or error (%s), unmounting", esp_err_to_name(st));
-                    do_unmount(SD_STATE_NO_CARD);
-                }
+            io_active--;
+            if (st == ESP_OK) {
+                health_fail_streak = 0;
+            } else if (++health_fail_streak >= SD_HEALTH_FAIL_LIMIT) {
+                removal_pending = true;
+                trigger_remove = true;
             }
+            xSemaphoreGive(state_lock);
+
+            if (st != ESP_OK) {
+                ESP_LOGW(TAG, "SD status check failed (%d/%d): %s",
+                         health_fail_streak, SD_HEALTH_FAIL_LIMIT, esp_err_to_name(st));
+            }
+            if (trigger_remove) {
+                finish_surprise_removal();
+            }
+        } else if (removal_pending) {
+            finish_surprise_removal();
         }
     }
 }
@@ -279,7 +397,7 @@ esp_err_t sd_svc_start(void)
         return ESP_OK;
     }
     state_lock = xSemaphoreCreateMutex();
-    req_queue = xQueueCreate(4, sizeof(sd_req_t));
+    req_queue = xQueueCreate(6, sizeof(sd_req_t));
     ESP_RETURN_ON_FALSE(state_lock && req_queue, ESP_ERR_NO_MEM, TAG, "alloc failed");
     BaseType_t ok = xTaskCreate(sd_worker_task, "sd_worker", SD_WORKER_STACK, NULL, SD_WORKER_PRIO, NULL);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task create failed");
@@ -302,7 +420,7 @@ bool sd_svc_io_begin(void)
         return false;
     }
     xSemaphoreTake(state_lock, portMAX_DELAY);
-    bool ok = (card != NULL && !ejecting);
+    bool ok = (card != NULL && !ejecting && !removal_pending);
     if (ok) {
         io_active++;
         cur_status.state = SD_STATE_BUSY;
@@ -316,14 +434,23 @@ void sd_svc_io_end(void)
     if (!state_lock) {
         return;
     }
+    bool need_finish = false;
     xSemaphoreTake(state_lock, portMAX_DELAY);
     if (io_active > 0) {
         io_active--;
     }
-    if (io_active == 0 && card && !ejecting) {
-        cur_status.state = SD_STATE_MOUNTED;
+    if (io_active == 0) {
+        if (removal_pending) {
+            need_finish = true;
+        } else if (card && !ejecting) {
+            cur_status.state = SD_STATE_MOUNTED;
+        }
     }
     xSemaphoreGive(state_lock);
+
+    if (need_finish) {
+        enqueue_req(SD_REQ_FINISH_REMOVAL, false);
+    }
 }
 
 void sd_svc_get_status(sd_status_t *out)
@@ -352,6 +479,9 @@ static void run_stress_mount(int cycles)
     if (cycles < 1) {
         cycles = 1;
     }
+    printf("heap before: int=%u psram=%u\n",
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     int passed = 0;
     int64_t t0 = esp_timer_get_time();
     for (int i = 0; i < cycles; i++) {
@@ -370,6 +500,9 @@ static void run_stress_mount(int cycles)
     }
     int64_t ms = (esp_timer_get_time() - t0) / 1000;
     printf("stress_mount: %d/%d passed in %lld ms\n", passed, cycles, (long long)ms);
+    printf("heap after:  int=%u psram=%u\n",
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
 static void run_stress_io(int total_mb)
@@ -383,7 +516,7 @@ static void run_stress_io(int total_mb)
     }
 
     const size_t buf_sz = 32768;
-    const size_t file_mb = 32;  // 32 MB per verified pass (works even on nearly full cards, repeats to total_mb)
+    const size_t file_mb = 32;
     uint8_t *buf = heap_caps_malloc(buf_sz, MALLOC_CAP_SPIRAM);
     if (!buf) {
         sd_svc_io_end();

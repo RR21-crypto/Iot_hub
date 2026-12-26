@@ -11,6 +11,7 @@
 #include <strings.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "services/sd_svc.h"
 #include "services/storage.h"
 #include "ui/ui_common.h"
 #include "gallery_app.h"
@@ -19,9 +20,12 @@ static const char *TAG = "gallery";
 
 #define GALLERY_MAX_FILES   32
 #define GALLERY_NAME_LEN    40
-#define GALLERY_PATH_LEN    (sizeof(STORAGE_LVGL_PREFIX STORAGE_GALLERY_PATH "/") + GALLERY_NAME_LEN)
+#define GALLERY_SD_DIR      SD_SVC_ROOT_DIR "/gallery"
+#define GALLERY_PATH_LEN    96
 
 static struct {
+    char base_dir[48];
+    bool from_sd;
     char names[GALLERY_MAX_FILES][GALLERY_NAME_LEN];
     int count;
     int index;
@@ -43,24 +47,51 @@ static int name_cmp(const void *a, const void *b)
     return strcmp(a, b);
 }
 
+static int scan_dir(const char *path, bool use_sd_lease)
+{
+    if (use_sd_lease && !sd_svc_io_begin()) {
+        return 0;
+    }
+    int found = 0;
+    DIR *dir = opendir(path);
+    if (dir) {
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL && found < GALLERY_MAX_FILES) {
+            if ((has_ext(ent->d_name, ".jpg") || has_ext(ent->d_name, ".jpeg") || has_ext(ent->d_name, ".gif"))
+                    && strlen(ent->d_name) < GALLERY_NAME_LEN) {
+                strcpy(g.names[found++], ent->d_name);
+            }
+        }
+        closedir(dir);
+    }
+    if (use_sd_lease) {
+        sd_svc_io_end();
+    }
+    return found;
+}
+
 static void scan_files(void)
 {
     g.count = 0;
-    DIR *dir = opendir(STORAGE_GALLERY_PATH);
-    if (!dir) {
-        ESP_LOGW(TAG, "cannot open %s", STORAGE_GALLERY_PATH);
-        return;
-    }
-    struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL && g.count < GALLERY_MAX_FILES) {
-        if ((has_ext(ent->d_name, ".jpg") || has_ext(ent->d_name, ".jpeg") || has_ext(ent->d_name, ".gif"))
-                && strlen(ent->d_name) < GALLERY_NAME_LEN) {
-            strcpy(g.names[g.count++], ent->d_name);
+    g.from_sd = false;
+    strlcpy(g.base_dir, STORAGE_ASSETS_PATH, sizeof(g.base_dir));
+
+    // Prefer MicroSD (/sdcard/anna/gallery) when mounted and non-empty; fall back to /assets
+    if (sd_svc_is_mounted()) {
+        int n = scan_dir(GALLERY_SD_DIR, true);
+        if (n > 0) {
+            g.count = n;
+            g.from_sd = true;
+            strlcpy(g.base_dir, GALLERY_SD_DIR, sizeof(g.base_dir));
         }
     }
-    closedir(dir);
-    qsort(g.names, g.count, GALLERY_NAME_LEN, name_cmp);
-    ESP_LOGI(TAG, "%d file(s) in %s", g.count, STORAGE_GALLERY_PATH);
+    if (g.count == 0) {
+        g.count = scan_dir(STORAGE_ASSETS_PATH, false);
+    }
+    if (g.count > 0) {
+        qsort(g.names, g.count, GALLERY_NAME_LEN, name_cmp);
+    }
+    ESP_LOGI(TAG, "%d file(s) in %s", g.count, g.base_dir);
 }
 
 static void free_picture(void)
@@ -73,22 +104,30 @@ static void free_picture(void)
     g.gif_data = NULL;
 }
 
-// Read a whole file into PSRAM
-static uint8_t *load_file(const char *path, size_t *size)
+// Read a whole file into PSRAM (with SD lease when reading from MicroSD)
+static uint8_t *load_file(const char *path, bool use_sd_lease, size_t *size)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    if (use_sd_lease && !sd_svc_io_begin()) {
+        *size = 0;
         return NULL;
     }
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *buf = len > 0 ? heap_caps_malloc(len, MALLOC_CAP_SPIRAM) : NULL;
-    if (buf && fread(buf, 1, len, f) != (size_t)len) {
-        free(buf);
-        buf = NULL;
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf = NULL;
+    long len = 0;
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        buf = len > 0 ? heap_caps_malloc((size_t)len, MALLOC_CAP_SPIRAM) : NULL;
+        if (buf && fread(buf, 1, (size_t)len, f) != (size_t)len) {
+            free(buf);
+            buf = NULL;
+        }
+        fclose(f);
     }
-    fclose(f);
+    if (use_sd_lease) {
+        sd_svc_io_end();
+    }
     *size = buf ? (size_t)len : 0;
     return buf;
 }
@@ -96,10 +135,10 @@ static uint8_t *load_file(const char *path, size_t *size)
 static lv_obj_t *gif_create(const char *name)
 {
     char path[GALLERY_PATH_LEN];
-    snprintf(path, sizeof(path), STORAGE_GALLERY_PATH "/%.*s", GALLERY_NAME_LEN - 1, name);
+    snprintf(path, sizeof(path), "%s/%.*s", g.base_dir, GALLERY_NAME_LEN - 1, name);
 
     size_t size;
-    g.gif_data = load_file(path, &size);
+    g.gif_data = load_file(path, g.from_sd, &size);
     if (!g.gif_data) {
         ESP_LOGE(TAG, "cannot load %s", path);
         return NULL;
@@ -118,8 +157,25 @@ static lv_obj_t *gif_create(const char *name)
 static lv_obj_t *jpg_create(const char *name)
 {
     char path[GALLERY_PATH_LEN];
-    snprintf(path, sizeof(path), STORAGE_LVGL_PREFIX STORAGE_GALLERY_PATH "/%.*s", GALLERY_NAME_LEN - 1, name);
-
+    if (g.from_sd) {
+        // Load SD JPG into PSRAM under a lease so LVGL never holds an open SD handle across eject
+        snprintf(path, sizeof(path), "%s/%.*s", g.base_dir, GALLERY_NAME_LEN - 1, name);
+        size_t size;
+        g.gif_data = load_file(path, true, &size);
+        if (!g.gif_data) {
+            ESP_LOGE(TAG, "cannot load %s", path);
+            return NULL;
+        }
+        g.gif_dsc = (lv_image_dsc_t) {
+            .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RAW },
+            .data = g.gif_data,
+            .data_size = size,
+        };
+        lv_obj_t *img = lv_image_create(g.view);
+        lv_image_set_src(img, &g.gif_dsc);
+        return img;
+    }
+    snprintf(path, sizeof(path), STORAGE_LVGL_PREFIX "%s/%.*s", g.base_dir, GALLERY_NAME_LEN - 1, name);
     lv_obj_t *img = lv_image_create(g.view);
     lv_image_set_src(img, path);
     return img;
@@ -181,7 +237,7 @@ static void gallery_create(lv_obj_t *parent)
     scan_files();
     if (g.count == 0) {
         lv_obj_t *lbl = lv_label_create(parent);
-        lv_label_set_text(lbl, "Gallery is empty.\nPut photos in data/gallery,\nthen build & flash.");
+        lv_label_set_text(lbl, "Gallery is empty.\nPut JPG/GIF files in\n/sdcard/anna/gallery/\non a FAT32 MicroSD card.");
         lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_center(lbl);
         return;

@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_interface.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_io_additions.h"
 #include "esp_err.h"
@@ -150,44 +151,13 @@ esp_err_t bsp_spiffs_unmount(void)
 
 esp_err_t bsp_sdcard_mount(void)
 {
-    const esp_vfs_fat_sdmmc_mount_config_t mount_config = {
-#ifdef CONFIG_BSP_SD_FORMAT_ON_MOUNT_FAIL
-        .format_if_mount_failed = true,
-#else
-        .format_if_mount_failed = false,
-#endif
-        .max_files = 5,
-        .allocation_unit_size = 16 * 1024
-    };
-
-    const sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    const sdmmc_slot_config_t slot_config = {
-        .clk = BSP_SD_CLK,
-        .cmd = BSP_SD_CMD,
-        .d0 = BSP_SD_D0,
-        .d1 = GPIO_NUM_NC,
-        .d2 = GPIO_NUM_NC,
-        .d3 = GPIO_NUM_NC,
-        .d4 = GPIO_NUM_NC,
-        .d5 = GPIO_NUM_NC,
-        .d6 = GPIO_NUM_NC,
-        .d7 = GPIO_NUM_NC,
-        .cd = SDMMC_SLOT_NO_CD,
-        .wp = SDMMC_SLOT_NO_WP,
-        .width = 1,
-        .flags = 0,
-    };
-
-#if !CONFIG_FATFS_LONG_FILENAMES
-    ESP_LOGW(TAG, "Warning: Long filenames on SD card are disabled in menuconfig!");
-#endif
-
-    return esp_vfs_fat_sdmmc_mount(BSP_SD_MOUNT_POINT, &host, &slot_config, &mount_config, &bsp_sdcard);
+    ESP_LOGW(TAG, "bsp_sdcard_mount() is disabled on V3.0; use sd_svc (1-bit SDMMC after LCD lock)");
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 esp_err_t bsp_sdcard_unmount(void)
 {
-    return esp_vfs_fat_sdcard_unmount(BSP_SD_MOUNT_POINT, bsp_sdcard);
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 #define LCD_LEDC_CH            CONFIG_BSP_DISPLAY_BRIGHTNESS_LEDC_CH
@@ -229,9 +199,13 @@ static void bsp_exio_ensure_bl(void)
     // Configure ONLY BL_EN (EXIO2 / P1) as output HIGH (backlight ON).
     // Leave BUZZER (EXIO6 / P5) in input/high-Z (OFF) until bsp_buzzer_set(true) is called,
     // and never touch SD_CS (EXIO4 / P3) so its 10K pull-up keeps the TF slot in SDMMC mode.
-    esp_io_expander_set_dir(io_expander, BSP_EXIO_BL_EN, IO_EXPANDER_OUTPUT);
-    esp_io_expander_set_level(io_expander, BSP_EXIO_BL_EN, 1);
-    io_expander_pins_ready = true;
+    esp_err_t e1 = esp_io_expander_set_dir(io_expander, BSP_EXIO_BL_EN, IO_EXPANDER_OUTPUT);
+    esp_err_t e2 = (e1 == ESP_OK) ? esp_io_expander_set_level(io_expander, BSP_EXIO_BL_EN, 1) : e1;
+    if (e1 == ESP_OK && e2 == ESP_OK) {
+        io_expander_pins_ready = true;
+    } else {
+        ESP_LOGW(TAG, "EXIO backlight init I2C error: %s / %s", esp_err_to_name(e1), esp_err_to_name(e2));
+    }
 }
 
 esp_err_t bsp_display_brightness_set(int brightness_percent)
@@ -540,9 +514,40 @@ lv_indev_t *bsp_display_get_input_dev(void)
     return disp_indev;
 }
 
+static esp_err_t locked_panel_noarg(esp_lcd_panel_t *panel)
+{
+    ESP_LOGW(TAG, "blocked ST7701 SPI panel command after SD handover");
+    return ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t locked_panel_bool(esp_lcd_panel_t *panel, bool arg)
+{
+    (void)arg;
+    ESP_LOGW(TAG, "blocked ST7701 SPI panel command after SD handover");
+    return ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t locked_panel_mirror(esp_lcd_panel_t *panel, bool x, bool y)
+{
+    (void)x;
+    (void)y;
+    ESP_LOGW(TAG, "blocked ST7701 SPI mirror command after SD handover");
+    return ESP_ERR_INVALID_STATE;
+}
+
 void bsp_display_lock_cmds(void)
 {
     lcd_cmds_locked = true;
+    if (panel_handle) {
+        // Intercept every ST7701 3-wire SPI command op on the panel vtable so even direct
+        // lv_display_set_rotation() or esp_lcd_panel_mirror() calls cannot touch GPIO 1/2.
+        panel_handle->reset = locked_panel_noarg;
+        panel_handle->init = locked_panel_noarg;
+        panel_handle->mirror = locked_panel_mirror;
+        panel_handle->swap_xy = locked_panel_bool;
+        panel_handle->invert_color = locked_panel_bool;
+        panel_handle->disp_on_off = locked_panel_bool;
+    }
 }
 
 bool bsp_display_cmds_locked(void)

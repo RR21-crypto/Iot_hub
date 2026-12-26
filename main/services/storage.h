@@ -1,6 +1,6 @@
 /*
  * Internal flash storage: NVS (64 KB) + LittleFS partitions (/assets and /user),
- * plus optional MicroSD gallery override when mounted.
+ * plus coredump status and user-data protection.
  * LVGL opens files with the "S:" drive letter, e.g. "S:/assets/anna.jpg".
  */
 #pragma once
@@ -20,17 +20,18 @@ typedef enum {
     STORAGE_USER,
 } storage_area_t;
 
-/**
- * @brief Init NVS, check coredump status, and mount both LittleFS partitions.
- */
 esp_err_t storage_init(void);
 
-/**
- * @brief Total and used bytes of an internal LittleFS partition.
- */
 esp_err_t storage_get_usage(storage_area_t area, size_t *total, size_t *used);
 
-/**
- * @brief Return true if a valid core dump is stored in the coredump partition.
- */
 bool storage_has_coredump(void);
+
+/**
+ * @brief Return true if NVS had to be erased during this boot (WiFi/settings reset).
+ */
+bool storage_nvs_was_erased(void);
+
+/**
+ * @brief Return true if /user failed to mount on a non-blank partition (not auto-formatted).
+ */
+bool storage_user_corrupt(void);
