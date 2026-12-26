@@ -200,6 +200,12 @@ def icons():
     p.line([(16, 35), (32, 35)], w=2.6, opa=.9)
     p.save("store", "store")
 
+    p = Pen()
+    p.rect(7, 10, 15, 8, 3, .45)
+    p.rect(7, 14, 34, 24, 5, .38)
+    p.rect(7, 18.5, 34, 20.5, 5, .96)
+    p.save("files", "files")
+
 
 if __name__ == "__main__":
     for prefix, look in (("dawn", DAWN), ("night", NIGHT)):
