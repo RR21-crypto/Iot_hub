@@ -6,7 +6,8 @@
  *   Info     (read)   firmware version, time and uptime as text
  *   Message  (write)  UTF-8 text that is shown on the screen (HUB_EVT_BT_MESSAGE)
  * Connection changes are reported with HUB_EVT_BT_CHANGED.
- * The BLE stack starts on the first bt_svc_set_enabled(true), so it costs no RAM until used.
+ * The BLE stack starts with bt_svc_set_enabled(true) and is freed again with false, so it only
+ * costs RAM (about 38 KB internal) while Bluetooth is on.
  */
 #pragma once
 
@@ -22,6 +23,12 @@ typedef struct {
     char peer[18];          // address of the connected phone
 } bt_svc_status_t;
 
+/**
+ * @brief Turn Bluetooth on or off. Blocks until done: usually a few ms, up to 2 s when a connected
+ *        phone went out of range.
+ *
+ * @return ESP_ERR_NO_MEM: too little internal RAM; ESP_ERR_INVALID_STATE: firmware update running
+ */
 esp_err_t bt_svc_set_enabled(bool enabled);
 
 bool bt_svc_is_enabled(void);

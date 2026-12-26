@@ -50,6 +50,8 @@ pixel-art farm life game with a village, shops, villagers and mini games running
    idf.py set-target esp32s3
    idf.py build flash monitor
    ```
+   `sdkconfig` is generated from `sdkconfig.defaults` and is not in git. Delete your copy after
+   pulling changes to `sdkconfig.defaults`, because existing values win.
 3. On the board: **Settings > WiFi > Scan**, pick your network and enter the password (2.4 GHz only).
 
 ### Updating over WiFi (Signed OTA)

@@ -18,6 +18,11 @@ esp_err_t ota_svc_start(void);
 bool ota_svc_is_running(void);
 
 /**
+ * @brief Return true while a firmware package is being received or installed.
+ */
+bool ota_svc_is_updating(void);
+
+/**
  * @brief Current 4-digit PIN required for browser uploads (rotates after failed attempts).
  */
 const char *ota_svc_code(void);

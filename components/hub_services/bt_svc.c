@@ -2,6 +2,7 @@
  * Bluetooth Low Energy service (NimBLE). See bt_svc.h.
  * Based on the ESP-IDF "bleprph" example, without pairing/bonding.
  */
+#include <sys/lock.h>
 #include <stdio.h>
 #include <string.h>
 #include "esp_app_desc.h"
@@ -10,12 +11,15 @@
 #include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "hub_config.h"
 #include "hub_events.h"
+#include "services/ota_svc.h"
 #include "services/time_svc.h"
 #include "services/wifi_svc.h"
 #include "services/bt_svc.h"
@@ -28,13 +32,15 @@ static const char *TAG = "bt_svc";
 static const ble_uuid128_t svc_uuid  = ANNA_UUID(0x01);
 static const ble_uuid128_t info_uuid = ANNA_UUID(0x02);
 static const ble_uuid128_t msg_uuid  = ANNA_UUID(0x03);
-#define BLE_MIN_DMA_FREE        (40 * 1024)     // the stack takes 38.6 KB (measured)
+#define BLE_MIN_DMA_FREE        (46 * 1024)     // the stack takes 38.6 KB (measured), plus room to work
 #define UUID_USER_DESCRIPTION   0x2901  // standard descriptor: shows the names in nRF Connect
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static bt_svc_status_t status;          // guarded by lock
 static char message[BT_SVC_MESSAGE_LEN + 1];
 static bool stack_started;
+static bool stack_broken;               // could not be freed: only a restart helps
+static _lock_t api_lock;                // one bt_svc_set_enabled() at a time
 static bool synced;                     // host and controller are ready
 static uint8_t own_addr_type;
 static uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -202,8 +208,21 @@ static void host_task(void *param)
     nimble_port_freertos_deinit();
 }
 
+static void stack_free(void)
+{
+    esp_err_t err = nimble_port_deinit();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble deinit failed: %s", esp_err_to_name(err));
+        stack_broken = true;
+    }
+}
+
 static esp_err_t stack_start(void)
 {
+    if (stack_broken || ota_svc_is_updating()) {
+        ESP_LOGW(TAG, "not started: %s", stack_broken ? "restart needed" : "firmware update running");
+        return ESP_ERR_INVALID_STATE;
+    }
     // The controller does not return an error when its allocations fail: it panics
     size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
     if (dma_free < BLE_MIN_DMA_FREE) {
@@ -222,41 +241,46 @@ static esp_err_t stack_start(void)
     ble_svc_gatt_init();
     if (ble_gatts_count_cfg(gatt_services) != 0 || ble_gatts_add_svcs(gatt_services) != 0) {
         ESP_LOGE(TAG, "GATT setup failed");
+        stack_free();
         return ESP_FAIL;
     }
     ble_svc_gap_device_name_set(APP_DISPLAY_NAME);
     nimble_port_freertos_init(host_task);
+    if (!xTaskGetHandle("nimble_host")) {       // ESP-IDF does not report a failed task creation
+        ESP_LOGE(TAG, "no memory for the host task");
+        stack_free();
+        return ESP_ERR_NO_MEM;
+    }
     stack_started = true;
     return ESP_OK;
 }
 
 // Free the host and the controller: they hold about 38 KB of internal RAM, which HTTPS needs
-static void stack_stop(void)
+static esp_err_t stack_stop(void)
 {
     int64_t t0 = esp_timer_get_time();
     esp_err_t err = nimble_port_stop();     // also ends an open connection and host_task
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble stop failed: %d", err);
-        return;                             // still running, the next "on" just advertises again
+        return err;                         // still running, the next "on" just advertises again
     }
     synced = false;
     stack_started = false;
     conn_handle = BLE_HS_CONN_HANDLE_NONE;
-    err = nimble_port_deinit();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "nimble deinit failed: %s", esp_err_to_name(err));
-    }
+    stack_free();
     portENTER_CRITICAL(&lock);
     status.connected = false;
     status.peer[0] = '\0';
     portEXIT_CRITICAL(&lock);
     ESP_LOGI(TAG, "stack freed in %d ms", (int)((esp_timer_get_time() - t0) / 1000));
+    return ESP_OK;
 }
 
 /* ---------- API ---------- */
 
-esp_err_t bt_svc_set_enabled(bool enabled)
+static esp_err_t set_enabled(bool enabled)
 {
+    esp_err_t ret = ESP_OK;
     status.enabled = enabled;
     if (enabled) {
         // Unified BLE+WiFi coexistence policy: switch WiFi to MIN_MODEM while BLE is active
@@ -274,14 +298,24 @@ esp_err_t bt_svc_set_enabled(bool enabled)
         ESP_LOGI(TAG, "on");
     } else if (stack_started) {
         ble_gap_adv_stop();
-        stack_stop();
-        wifi_svc_set_ble_coex(false);
-        ESP_LOGI(TAG, "off");
+        ret = stack_stop();
+        if (ret == ESP_OK) {
+            wifi_svc_set_ble_coex(false);
+            ESP_LOGI(TAG, "off");
+        }
     } else {
         wifi_svc_set_ble_coex(false);
     }
     hub_events_post(HUB_EVT_BT_CHANGED, status.connected);
-    return ESP_OK;
+    return ret;
+}
+
+esp_err_t bt_svc_set_enabled(bool enabled)
+{
+    _lock_acquire(&api_lock);
+    esp_err_t err = set_enabled(enabled);
+    _lock_release(&api_lock);
+    return err;
 }
 
 bool bt_svc_is_enabled(void)

@@ -71,9 +71,6 @@ static void on_hub_event(hub_event_id_t event, int arg)
     case HUB_EVT_WIFI_UP:
         statusbar_set_wifi(true);
         quick_panel_refresh();
-        unlock_display();           // network work must not hold up the screen
-        time_svc_sync_start();
-        lock_display();
         break;
     case HUB_EVT_WIFI_DOWN:
         statusbar_set_wifi(false);

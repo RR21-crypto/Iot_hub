@@ -60,8 +60,10 @@ static void bt_clicked(lv_event_t *e)
     quick_panel_refresh();
     if (err == ESP_ERR_NO_MEM) {
         ui_toast_show("Not enough memory for Bluetooth, try again");
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        ui_toast_show("Bluetooth is not available right now");
     } else if (err != ESP_OK) {
-        ui_toast_show("Bluetooth could not start");
+        ui_toast_show("Bluetooth error");
     }
 }
 

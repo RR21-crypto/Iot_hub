@@ -40,6 +40,7 @@ static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static weather_t data;
 static bool have_data;
 static weather_location_t location;
+static uint32_t location_gen;       // +1 on every location change: a running fetch is then outdated
 static bool auto_located;           // auto mode: the IP lookup succeeded this boot
 static weather_location_t results[WEATHER_MAX_RESULTS];
 static int result_count;
@@ -242,10 +243,15 @@ static void forecast_job(void *arg)
 {
     (void)arg;
     char *buf = heap_caps_malloc(BUF_SIZE, MALLOC_CAP_SPIRAM);
-    bool ok = false;
-    if (buf) {
+    bool ok = false, again;
+    do {
+        if (!buf) {
+            busy = false;
+            break;
+        }
         weather_location_t loc;
         portENTER_CRITICAL(&lock);
+        uint32_t gen = location_gen;
         bool need_geo = location.is_auto && !auto_located;
         portEXIT_CRITICAL(&lock);
         if (need_geo) {
@@ -257,19 +263,24 @@ static void forecast_job(void *arg)
         snprintf(url, sizeof(url), FORECAST_URL_FMT, loc.lat, loc.lon);
         weather_t fresh;
         ok = http_get(url, buf, BUF_SIZE) == ESP_OK && parse_forecast(buf, &fresh);
-        if (ok) {
-            portENTER_CRITICAL(&lock);
-            data = fresh;
-            have_data = true;
-            portEXIT_CRITICAL(&lock);
+        portENTER_CRITICAL(&lock);
+        again = gen != location_gen;    // the user picked another place meanwhile
+        if (!again) {
+            if (ok) {
+                data = fresh;
+                have_data = true;
+            }
+            busy = false;               // same critical section: a later change starts its own job
+        }
+        portEXIT_CRITICAL(&lock);
+        if (ok && !again) {
             ESP_LOGI(TAG, "%s: %.1f C, %s", loc.name, fresh.temp, weather_svc_describe(fresh.code));
         }
-        free(buf);
-    }
+    } while (again);
+    free(buf);
     if (!ok) {
         ESP_LOGW(TAG, "update failed");
     }
-    busy = false;
     hub_events_post(HUB_EVT_WEATHER_UPDATED, ok ? 0 : -1);
 }
 
@@ -373,6 +384,7 @@ static esp_err_t change_location(const weather_location_t *loc)
 {
     portENTER_CRITICAL(&lock);
     location = *loc;
+    location_gen++;
     auto_located = false;
     have_data = false;      // the old data is for another place
     portEXIT_CRITICAL(&lock);

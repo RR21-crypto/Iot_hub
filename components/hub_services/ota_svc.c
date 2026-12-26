@@ -248,6 +248,8 @@ static esp_err_t check_get(httpd_req_t *req)
     return httpd_resp_sendstr(req, "");
 }
 
+static volatile bool updating;
+
 static esp_err_t fail_http(httpd_req_t *req, const esp_partition_t *wipe_part, esp_ota_handle_t ota,
                            psa_hash_operation_t *hash_op, bool notify_ui,
                            const char *status, const char *msg)
@@ -288,7 +290,7 @@ static int recv_exact(httpd_req_t *req, void *dst, size_t len)
     return 0;
 }
 
-static esp_err_t update_post(httpd_req_t *req)
+static esp_err_t receive_update(httpd_req_t *req)
 {
     pin_result_t pr = verify_pin_query(req);
     if (pr == PIN_LOCKED) {
@@ -387,6 +389,19 @@ static esp_err_t update_post(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t update_post(httpd_req_t *req)
+{
+    updating = true;
+    esp_err_t err = receive_update(req);    // restarts the board when the update is installed
+    updating = false;
+    return err;
+}
+
+bool ota_svc_is_updating(void)
+{
+    return updating;
+}
+
 /* ---------- Local file install (MicroSD / LittleFS) ---------- */
 
 static bool is_sd_path(const char *path)
@@ -395,7 +410,7 @@ static bool is_sd_path(const char *path)
     return strncmp(path, SD_SVC_MOUNT_POINT, n) == 0 && (path[n] == '/' || path[n] == '\0');
 }
 
-esp_err_t ota_svc_install_file(const char *path)
+static esp_err_t install_file(const char *path)
 {
     bool sd_lease = false;
     if (is_sd_path(path)) {
@@ -518,6 +533,14 @@ cleanup:
     if (sd_lease) {
         sd_svc_io_end();
     }
+    return err;
+}
+
+esp_err_t ota_svc_install_file(const char *path)
+{
+    updating = true;
+    esp_err_t err = install_file(path);
+    updating = false;
     return err;
 }
 
