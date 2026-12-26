@@ -1,16 +1,22 @@
 /*
- * Home screen: a grid of app icons built from the app registry.
+ * Home screen: the wallpaper with a grid of app icons built from the app registry.
+ * Plates and icons are drawn into one picture; only the names and press effects are LVGL objects.
  */
 #include <stdint.h>
 #include "app_registry.h"
+#include "ui/ridge.h"
 #include "ui/ui_common.h"
 #include "ui/launcher.h"
 
-#define LAUNCHER_COLS       3
-#define LAUNCHER_ICON_SIZE  96
-#define LAUNCHER_IMG_SIZE   72      // picture icons are scaled to this
-#define LAUNCHER_CELL_W     140
-#define LAUNCHER_CELL_H     140
+#define COLS            3
+#define ROWS            3
+#define ICON_SIZE       92
+#define ICON_RADIUS     28
+#define CELL_W          148
+#define CELL_H          146
+#define GRID_X          46
+#define GRID_Y          48
+#define NAME_Y          100         // below the top of the icon
 
 static lv_obj_t *screen;
 static launcher_open_cb_t open_cb;
@@ -23,63 +29,58 @@ static void icon_clicked(lv_event_t *e)
     }
 }
 
-static void icon_create(lv_obj_t *grid, int index, const app_desc_t *app)
+static void icon_create(ridge_page_t *page, int index, const app_desc_t *app)
 {
-    lv_obj_t *cell = lv_obj_create(grid);
-    lv_obj_set_size(cell, LAUNCHER_CELL_W, LAUNCHER_CELL_H);
-    lv_obj_set_style_bg_opa(cell, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(cell, 0, 0);
-    lv_obj_set_style_pad_all(cell, 0, 0);
-    lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
+    int x = GRID_X + index % COLS * CELL_W, y = GRID_Y + index / COLS * CELL_H;
+    const lv_image_dsc_t *img = app->get_icon_img ? app->get_icon_img() : app->icon_img;
 
-    lv_obj_t *btn = lv_button_create(cell);
-    lv_obj_set_size(btn, LAUNCHER_ICON_SIZE, LAUNCHER_ICON_SIZE);
-    lv_obj_set_style_radius(btn, 24, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(app->color), 0);
+    lv_obj_t *btn = lv_obj_create(screen);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_size(btn, ICON_SIZE, ICON_SIZE);
+    lv_obj_set_ext_click_area(btn, 20);
+    lv_obj_set_style_radius(btn, ICON_RADIUS, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
     lv_obj_add_event_cb(btn, icon_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)index);
 
-    const lv_image_dsc_t *img_src = app->get_icon_img ? app->get_icon_img() : app->icon_img;
-    if (img_src) {
-        lv_obj_t *img = lv_image_create(btn);
-        lv_image_set_src(img, img_src);
-        lv_obj_set_size(img, LAUNCHER_IMG_SIZE, LAUNCHER_IMG_SIZE);
-        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);   // scale the picture to the box
-        lv_obj_center(img);
+    if (page) {
+        ridge_page_glass(page, x, y, ICON_SIZE, ICON_SIZE, ICON_RADIUS, RIDGE_APP, app->color);
+    } else {                                        // no memory for the picture: plain buttons
+        lv_obj_set_style_bg_color(btn, lv_color_hex(app->color), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    }
+    if (page && img && img->header.cf == LV_COLOR_FORMAT_ARGB8888 && img->header.w <= ICON_SIZE) {
+        ridge_page_image(page, x + (ICON_SIZE - img->header.w) / 2, y + (ICON_SIZE - img->header.h) / 2, img);
     } else {
         lv_obj_t *icon = lv_label_create(btn);
-        lv_label_set_text(icon, app->icon);
+        lv_label_set_text(icon, app->icon ? app->icon : LV_SYMBOL_FILE);
         lv_obj_set_style_text_font(icon, &lv_font_montserrat_48, 0);
+        lv_obj_set_style_text_color(icon, lv_color_white(), 0);
         lv_obj_center(icon);
     }
 
-    lv_obj_t *name = lv_label_create(cell);
+    lv_obj_t *name = lv_label_create(screen);
     lv_label_set_text(name, app->name);
-    lv_obj_set_style_text_font(name, &lv_font_montserrat_20, 0);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_size(name, CELL_W - 8, 20);
+    lv_obj_set_pos(name, x - (CELL_W - 8 - ICON_SIZE) / 2, y + NAME_Y);
+    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(name, &lv_font_montserrat_16, 0);
 }
 
 lv_obj_t *launcher_create(launcher_open_cb_t on_open)
 {
     open_cb = on_open;
-
     screen = ui_screen_create();
-    lv_obj_set_style_bg_grad_color(screen, lv_color_hex(0x3A1E5C), 0);
-    lv_obj_set_style_bg_grad_dir(screen, LV_GRAD_DIR_VER, 0);
 
-    lv_obj_t *grid = lv_obj_create(screen);
-    lv_obj_set_size(grid, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H);
-    lv_obj_set_pos(grid, 0, UI_STATUSBAR_H);
-    lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(grid, 0, 0);
-    lv_obj_set_style_pad_top(grid, 24, 0);
-    lv_obj_set_style_pad_hor(grid, (UI_SCREEN_W - LAUNCHER_COLS * LAUNCHER_CELL_W) / 2, 0);
-    lv_obj_set_style_pad_column(grid, 0, 0);
-    lv_obj_set_style_pad_row(grid, 8, 0);
-    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-
-    for (size_t i = 0; i < app_registry_count(); i++) {
-        icon_create(grid, (int)i, app_registry_get(i));
+    ridge_page_t *page = ridge_page_begin(false);
+    for (size_t i = 0; i < app_registry_count() && i < COLS * ROWS; i++) {
+        icon_create(page, (int)i, app_registry_get(i));
+    }
+    lv_image_dsc_t *wall = ridge_page_finish(page);
+    if (wall) {
+        lv_obj_set_style_bg_image_src(screen, wall, 0);
     }
     return screen;
 }

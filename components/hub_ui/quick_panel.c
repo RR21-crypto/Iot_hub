@@ -12,8 +12,6 @@
 #define TILE_W          212
 #define TILE_H          110
 
-#define COLOR_TILE_OFF  0x3A3646
-
 static lv_obj_t *backdrop;      // dims the screen and closes the panel when tapped
 static lv_obj_t *panel;
 static lv_obj_t *tile_wifi;
@@ -40,8 +38,8 @@ static void slide(int32_t from, int32_t to)
 
 static void tile_set(lv_obj_t *tile, bool on, const char *state)
 {
-    lv_obj_set_style_bg_color(tile, on ? lv_color_hex(UI_COLOR_ACCENT) : lv_color_hex(COLOR_TILE_OFF), 0);
-    lv_color_t text = on ? lv_color_hex(UI_COLOR_BG) : lv_color_white();
+    lv_obj_set_style_bg_color(tile, on ? lv_color_hex(UI_COLOR_ACCENT) : lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_color_t text = on ? lv_color_white() : lv_color_hex(UI_COLOR_TEXT);
     lv_obj_set_style_text_color(tile, text, 0);
     lv_label_set_text(lv_obj_get_child(tile, 2), state);
 }
@@ -142,6 +140,7 @@ void quick_panel_create(void)
     lv_obj_add_event_cb(close, close_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_t *arrow = lv_label_create(close);
     lv_label_set_text(arrow, LV_SYMBOL_UP);
+    lv_obj_set_style_text_color(arrow, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_obj_center(arrow);
 
     tile_wifi = tile_create(panel, LV_SYMBOL_WIFI, "WiFi", wifi_clicked);

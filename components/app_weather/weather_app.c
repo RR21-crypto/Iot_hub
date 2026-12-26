@@ -40,11 +40,6 @@ static const lv_image_dsc_t *icon_src(int code)
     return weather_icons_get(weather_svc_icon(code));
 }
 
-static const lv_image_dsc_t *weather_launcher_icon(void)
-{
-    return weather_icons_get(WEATHER_ICON_PARTLY);
-}
-
 static lv_obj_t *icon_create(lv_obj_t *parent, int size)
 {
     lv_obj_t *img = lv_image_create(parent);
@@ -361,12 +356,14 @@ static void weather_event(hub_event_id_t event, int arg)
     }
 }
 
+HUB_APP_ICON(app_icon, weather);
+
 static const app_desc_t weather_app = {
     .name = "Weather",
     .icon = LV_SYMBOL_IMAGE,
-    .get_icon_img = weather_launcher_icon,
-    .color = 0x0288D1,
-    .order = 40,
+    .icon_img = &app_icon,
+    .color = 0x3585AD,
+    .order = 20,
     .create = weather_create,
     .destroy = weather_destroy,
     .on_tick = weather_tick,

@@ -343,11 +343,14 @@ static void gallery_destroy(void)
     free_picture();
 }
 
+HUB_APP_ICON(app_icon, gallery);
+
 static const app_desc_t gallery_app = {
     .name = "Gallery",
     .icon = LV_SYMBOL_IMAGE,
-    .color = 0xE91E63,
-    .order = 10,
+    .icon_img = &app_icon,
+    .color = 0xB8643C,
+    .order = 30,
     .create = gallery_create,
     .destroy = gallery_destroy,
 };

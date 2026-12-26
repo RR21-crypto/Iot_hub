@@ -1,6 +1,7 @@
 /*
  * Shared look and building blocks for all screens.
  */
+#include "ui/ridge.h"
 #include "ui/ui_common.h"
 
 #define UI_TOAST_MS     4000
@@ -8,6 +9,7 @@
 static lv_obj_t *toast;
 static lv_timer_t *toast_timer;
 static bool perf_shown;
+static lv_image_dsc_t *soft_wall;       // blurred wallpaper behind every app
 
 static void back_clicked(lv_event_t *e)
 {
@@ -20,9 +22,11 @@ static void back_clicked(lv_event_t *e)
 void ui_common_init(void)
 {
     lv_display_t *disp = lv_display_get_default();
-    lv_theme_t *theme = lv_theme_default_init(disp, lv_color_hex(UI_COLOR_ACCENT), lv_palette_main(LV_PALETTE_PINK),
-                                              true, &lv_font_montserrat_20);
+    lv_theme_t *theme = lv_theme_default_init(disp, lv_color_hex(UI_COLOR_ACCENT), lv_color_hex(0xB8643C),
+                                              false, &lv_font_montserrat_20);
     lv_display_set_theme(disp, theme);
+    lv_obj_set_style_text_color(lv_layer_top(), lv_color_hex(UI_COLOR_TEXT), 0);
+    soft_wall = ridge_page_finish(ridge_page_begin(true));
     ui_perf_monitor_set(false);     // LVGL shows it by default when enabled in menuconfig
 }
 
@@ -104,6 +108,10 @@ lv_obj_t *ui_screen_create(void)
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COLOR_BG), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(scr, lv_color_hex(UI_COLOR_TEXT), 0);
+    if (soft_wall) {
+        lv_obj_set_style_bg_image_src(scr, soft_wall, 0);
+    }
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     return scr;
 }
@@ -118,13 +126,17 @@ lv_obj_t *ui_app_screen_create(const char *title, ui_back_cb_t on_back, lv_obj_t
     lv_obj_set_style_radius(bar, 0, 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_pad_all(bar, 0, 0);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(UI_COLOR_SURFACE), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *back = lv_button_create(bar);
-    lv_obj_set_size(back, 64, UI_TITLEBAR_H);
-    lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
+    lv_obj_set_size(back, 44, 44);
+    lv_obj_align(back, LV_ALIGN_LEFT_MID, 16, 0);
+    lv_obj_set_ext_click_area(back, 10);
+    lv_obj_set_style_radius(back, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(back, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(back, LV_OPA_60, 0);
+    lv_obj_set_style_text_color(back, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_obj_set_style_shadow_width(back, 0, 0);
     lv_obj_add_event_cb(back, back_clicked, LV_EVENT_CLICKED, (void *)on_back);
     lv_obj_t *arrow = lv_label_create(back);
@@ -134,7 +146,7 @@ lv_obj_t *ui_app_screen_create(const char *title, ui_back_cb_t on_back, lv_obj_t
     lv_obj_t *lbl = lv_label_create(bar);
     lv_label_set_text(lbl, title);
     lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
-    lv_obj_center(lbl);
+    lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 76, 0);
 
     lv_obj_t *area = lv_obj_create(scr);
     lv_obj_set_size(area, UI_SCREEN_W, UI_CONTENT_H);
@@ -168,7 +180,7 @@ lv_obj_t *ui_card_create(lv_obj_t *parent, const char *title)
     lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(card, lv_color_hex(UI_COLOR_SURFACE), 0);
     lv_obj_set_style_border_width(card, 0, 0);
-    lv_obj_set_style_radius(card, 16, 0);
+    lv_obj_set_style_radius(card, 20, 0);
     lv_obj_set_style_pad_row(card, 6, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
@@ -199,7 +211,7 @@ void ui_toast_show(const char *text)
     toast_expired(NULL);
     toast = lv_label_create(lv_layer_top());
     lv_label_set_text(toast, text);
-    lv_obj_set_style_text_color(toast, lv_color_white(), 0);    // the top layer has no theme color
+    lv_obj_set_style_text_color(toast, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_label_set_long_mode(toast, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(toast, LV_SIZE_CONTENT);
     lv_obj_set_style_max_width(toast, UI_SCREEN_W - 40, 0);

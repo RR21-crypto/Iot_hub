@@ -34,6 +34,21 @@ bool app_registry_register(const app_desc_t *app);
 size_t app_registry_count(void);
 const app_desc_t *app_registry_get(size_t index);
 
+#define HUB_APP_ICON_SIZE   58
+
+/**
+ * Declare `var`, the picture in icon_<name>.bin (HUB_APP_ICON_SIZE square, ARGB8888, transparent
+ * background), for app_desc_t.icon_img. List the file under EMBED_FILES in the app's CMakeLists.txt.
+ */
+#define HUB_APP_ICON(var, name)                                                             \
+    extern const uint8_t var##_data[] asm("_binary_icon_" #name "_bin_start");              \
+    static const lv_image_dsc_t var = {                                                     \
+        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,         \
+                    .w = HUB_APP_ICON_SIZE, .h = HUB_APP_ICON_SIZE, .stride = HUB_APP_ICON_SIZE * 4 }, \
+        .data_size = HUB_APP_ICON_SIZE * HUB_APP_ICON_SIZE * 4,                             \
+        .data = var##_data,                                                                 \
+    }
+
 #define HUB_REGISTER_APP(desc_sym)                                      \
     static void __attribute__((constructor)) _hub_reg_##desc_sym(void)  \
     {                                                                   \

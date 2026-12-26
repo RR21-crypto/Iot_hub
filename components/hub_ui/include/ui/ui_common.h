@@ -12,20 +12,22 @@
 #define UI_TITLEBAR_H       48
 #define UI_CONTENT_H        (UI_SCREEN_H - UI_STATUSBAR_H - UI_TITLEBAR_H)
 
-#define UI_COLOR_BG         0x12101A
-#define UI_COLOR_SURFACE    0x221E2E
-#define UI_COLOR_ACCENT     0xB388FF
-#define UI_COLOR_TEXT_DIM   0x9E9AA8
+#define UI_COLOR_BG         0xDFE7E6    // dialogs and full pages
+#define UI_COLOR_SURFACE    0xF1F5F4    // cards
+#define UI_COLOR_TRACK      0xCDD9DA    // switched-off tiles, empty bars
+#define UI_COLOR_ACCENT     0x0B5F78
+#define UI_COLOR_TEXT       0x0E2129
+#define UI_COLOR_TEXT_DIM   0x2B434C
 
 typedef void (*ui_back_cb_t)(void);
 
 /**
- * @brief Apply the dark theme to the default display
+ * @brief Apply the light Ridge theme to the default display
  */
 void ui_common_init(void);
 
 /**
- * @brief Empty screen with the app background
+ * @brief Empty screen on the blurred wallpaper
  */
 lv_obj_t *ui_screen_create(void);
 

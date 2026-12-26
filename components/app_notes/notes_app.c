@@ -156,11 +156,14 @@ static void notes_destroy(void)
     }
 }
 
+HUB_APP_ICON(app_icon, notes);
+
 static const app_desc_t notes_app = {
     .name = "Notes",
     .icon = LV_SYMBOL_EDIT,
-    .color = 0x4CAF50,
-    .order = 30,
+    .icon_img = &app_icon,
+    .color = 0xD39A2C,
+    .order = 40,
     .create = notes_create,
     .destroy = notes_destroy,
 };

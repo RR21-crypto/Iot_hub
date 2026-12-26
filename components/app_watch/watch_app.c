@@ -312,6 +312,8 @@ static void watch_create(lv_obj_t *parent)
     lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *tv = lv_tabview_create(parent);
+    lv_obj_set_style_bg_opa(tv, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(lv_tabview_get_tab_bar(tv), LV_OPA_50, 0);
     lv_obj_set_size(tv, lv_pct(100), lv_pct(100));
     lv_tabview_set_tab_bar_size(tv, 48);
 
@@ -341,11 +343,14 @@ static void watch_tick(void)
     clock_update();
 }
 
+HUB_APP_ICON(app_icon, clock);
+
 static const app_desc_t watch_app = {
     .name = "Clock",
     .icon = LV_SYMBOL_BELL,
-    .color = 0xFF9800,
-    .order = 20,
+    .icon_img = &app_icon,
+    .color = 0x1D3C48,
+    .order = 10,
     .create = watch_create,
     .destroy = watch_destroy,
     .on_tick = watch_tick,

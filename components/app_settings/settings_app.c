@@ -349,10 +349,13 @@ static void settings_event(hub_event_id_t event, int arg)
     }
 }
 
+HUB_APP_ICON(app_icon, settings);
+
 static const app_desc_t settings_app = {
     .name = "Settings",
     .icon = LV_SYMBOL_SETTINGS,
-    .color = 0x607D8B,
+    .icon_img = &app_icon,
+    .color = 0x68787F,
     .order = 90,
     .create = settings_create,
     .destroy = settings_destroy,

@@ -1,0 +1,45 @@
+/*
+ * Ridge look: mountain wallpaper with glass plates, drawn once into a full-screen RGB565 image.
+ *
+ * Drawing a page takes a moment, showing it costs the same as any picture. So draw everything
+ * that never changes (plates, icons) into the page and put only live parts on top as LVGL objects.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "lvgl.h"
+
+typedef enum {
+    RIDGE_PLATE,        // cards and tiles
+    RIDGE_PILL,         // small round controls
+    RIDGE_DOCK,
+    RIDGE_APP,          // app icon: pass its color as tint
+} ridge_glass_t;
+
+typedef struct ridge_page ridge_page_t;
+
+/**
+ * @brief Start a page on the wallpaper
+ *
+ * @param soft true: blurred wallpaper, for screens with text and controls
+ * @return NULL when out of memory
+ */
+ridge_page_t *ridge_page_begin(bool soft);
+
+/**
+ * @brief Draw a glass shape with its shadow. Draw large shapes before the ones on top of them.
+ */
+void ridge_page_glass(ridge_page_t *page, int x, int y, int w, int h, int radius, ridge_glass_t type, uint32_t tint);
+
+/**
+ * @brief Draw an ARGB8888 picture
+ */
+void ridge_page_image(ridge_page_t *page, int x, int y, const lv_image_dsc_t *img);
+
+/**
+ * @brief Turn the page into an image and free the page. The image stays in PSRAM until ridge_image_free().
+ */
+lv_image_dsc_t *ridge_page_finish(ridge_page_t *page);
+
+void ridge_image_free(lv_image_dsc_t *img);
