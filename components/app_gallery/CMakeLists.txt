@@ -9,6 +9,6 @@ if(CONFIG_ANNA_APP_GALLERY)
 endif()
 
 idf_component_register(SRCS ${srcs}
-                       REQUIRES hub_core hub_services hub_ui lvgl
+                       REQUIRES hub_core hub_services hub_ui esp32_s3_touch_lcd_4 lvgl
                        ${icon}
                        ${whole})

@@ -31,6 +31,11 @@ void ui_common_init(void);
 lv_obj_t *ui_screen_create(void);
 
 /**
+ * @brief The blurred wallpaper, NULL until it is drawn
+ */
+const lv_image_dsc_t *ui_soft_wall(void);
+
+/**
  * @brief Screen for an app: title and a content area under it
  *
  * @param[out] content the area the app fills (480 x UI_CONTENT_H)
@@ -41,6 +46,13 @@ lv_obj_t *ui_app_screen_create(const char *title, lv_obj_t **content);
  * @brief Change the title of an app screen, e.g. for a sub-page
  */
 void ui_app_title_set(lv_obj_t *content, const char *title);
+
+/**
+ * @brief Round button at the right of the title bar; more calls add buttons to the left of it
+ */
+lv_obj_t *ui_app_action_add(lv_obj_t *content, const char *symbol, lv_event_cb_t cb);
+
+void ui_app_actions_clear(lv_obj_t *content);
 
 /**
  * @brief Screen that only shows an error message

@@ -2,6 +2,7 @@
  * Phone-style navigation, working on every screen:
  *   swipe down from the top edge       open the Control Center
  *   swipe up from the bottom edge      go home (or close the Control Center)
+ *   the same, but hold the finger       recent apps
  *   swipe in from the left/right edge  one step back
  * Touches that start elsewhere, and taps at the edges, go to the app as usual.
  */

@@ -8,6 +8,7 @@
 #include "app_registry.h"
 #include "services/weather_svc.h"
 #include "services/wifi_svc.h"
+#include "ui/keyboard.h"
 #include "ui/ui_common.h"
 #include "ui/weather_icons.h"
 
@@ -259,9 +260,9 @@ static void location_clicked(lv_event_t *e)
     lv_obj_set_flex_grow(list_results, 1);
     lv_obj_add_flag(list_results, LV_OBJ_FLAG_HIDDEN);
 
-    kb = lv_keyboard_create(panel);
-    lv_obj_set_size(kb, lv_pct(100), 190);
-    lv_keyboard_set_textarea(kb, ta_search);
+    kb = ui_keyboard_create(panel, ta_search, LV_SYMBOL_OK);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, lv_obj_get_style_pad_bottom(panel, 0));
     lv_obj_add_event_cb(kb, search_clicked, LV_EVENT_READY, NULL);
 }
 
@@ -289,7 +290,6 @@ static void weather_create(lv_obj_t *parent)
     lv_obj_set_style_bg_color(sky, lv_color_hex(COLOR_SKY), 0);
     lv_obj_set_style_bg_opa(sky, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(sky, 0, 0);
-    lv_obj_set_style_text_color(sky, lv_color_white(), 0);
     lv_obj_set_style_pad_ver(sky, 8, 0);
     lv_obj_t *now = row_create(sky);
     lv_obj_set_style_pad_column(now, 16, 0);
@@ -302,11 +302,14 @@ static void weather_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     lbl_temp = lv_label_create(col);
     lv_obj_set_style_text_font(lbl_temp, &ui_font_48, 0);
+    lv_obj_set_style_text_color(lbl_temp, lv_color_white(), 0);
     lbl_desc = lv_label_create(col);
     lv_obj_set_style_text_font(lbl_desc, &ui_font_24, 0);
+    lv_obj_set_style_text_color(lbl_desc, lv_color_white(), 0);
 
     lbl_details = lv_label_create(sky);
     lv_obj_set_style_text_font(lbl_details, &ui_font_16, 0);
+    lv_obj_set_style_text_color(lbl_details, lv_color_white(), 0);
 
     lv_obj_t *card = ui_card_create(parent, NULL);
     lv_obj_set_style_pad_ver(card, 8, 0);

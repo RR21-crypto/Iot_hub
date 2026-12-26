@@ -103,6 +103,11 @@ bool ui_perf_monitor_get(void)
     return perf_shown;
 }
 
+const lv_image_dsc_t *ui_soft_wall(void)
+{
+    return soft_wall;
+}
+
 lv_obj_t *ui_screen_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -150,6 +155,30 @@ void ui_app_title_set(lv_obj_t *content, const char *title)
 {
     lv_obj_t *bar = lv_obj_get_child(lv_obj_get_screen(content), 0);
     lv_label_set_text(lv_obj_get_child(bar, 0), title);
+}
+
+lv_obj_t *ui_app_action_add(lv_obj_t *content, const char *symbol, lv_event_cb_t cb)
+{
+    lv_obj_t *bar = lv_obj_get_child(lv_obj_get_screen(content), 0);
+    int before = (int)lv_obj_get_child_count(bar) - 1;      // without the title
+    lv_obj_t *btn = lv_button_create(bar);
+    lv_obj_set_size(btn, 52, 44);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, -14 - before * 62, 0);
+    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, symbol);
+    lv_obj_center(lbl);
+    return btn;
+}
+
+void ui_app_actions_clear(lv_obj_t *content)
+{
+    lv_obj_t *bar = lv_obj_get_child(lv_obj_get_screen(content), 0);
+    while (lv_obj_get_child_count(bar) > 1) {
+        lv_obj_delete(lv_obj_get_child(bar, 1));
+    }
 }
 
 lv_obj_t *ui_error_screen_create(const char *msg)

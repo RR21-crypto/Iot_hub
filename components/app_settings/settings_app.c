@@ -17,6 +17,8 @@
 #include "services/sd_svc.h"
 #include "services/storage.h"
 #include "services/wifi_svc.h"
+#include "ui/keyboard.h"
+#include "ui/motion.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
 
@@ -133,7 +135,7 @@ static void dialog_close_async(void *unused)
 static void connect_clicked(lv_event_t *e)
 {
     wifi_svc_connect(aps[selected_ap].ssid, lv_textarea_get_text(ta_password));
-    lv_obj_add_flag(list_aps, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
     update_wifi();
     lv_async_call(dialog_close_async, NULL);    // don't delete the dialog inside its own event
 }
@@ -170,12 +172,10 @@ static void password_dialog_open(void)
     button_create(row, LV_SYMBOL_CLOSE " Cancel", cancel_clicked);
     button_create(row, LV_SYMBOL_OK " Connect", connect_clicked);
 
-    lv_obj_t *kb = lv_keyboard_create(dialog);
-    lv_obj_set_width(kb, lv_pct(100));
-    lv_obj_set_flex_grow(kb, 1);
-    lv_keyboard_set_textarea(kb, ta_password);
+    lv_obj_t *kb = ui_keyboard_create(dialog, ta_password, LV_SYMBOL_OK);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, lv_obj_get_style_pad_bottom(dialog, 0));
     lv_obj_add_event_cb(kb, connect_clicked, LV_EVENT_READY, NULL);
-    lv_obj_add_event_cb(kb, cancel_clicked, LV_EVENT_CANCEL, NULL);
 }
 
 static void ap_clicked(lv_event_t *e)
@@ -185,7 +185,7 @@ static void ap_clicked(lv_event_t *e)
         password_dialog_open();
     } else {
         wifi_svc_connect(aps[selected_ap].ssid, "");
-        lv_obj_add_flag(list_aps, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
         update_wifi();
     }
 }
@@ -199,15 +199,33 @@ static void show_scan_results(void)
     lv_obj_clean(list_aps);
     int n = wifi_svc_scan_results(aps, WIFI_SVC_MAX_APS);
     if (n == 0) {
-        lv_list_add_text(list_aps, "No networks found");
+        lv_label_set_text(lv_label_create(list_aps), "   No networks found");
     }
     for (int i = 0; i < n; i++) {
-        char text[WIFI_SVC_SSID_LEN + 32];
-        snprintf(text, sizeof(text), "%.32s  (%d dBm)%s", aps[i].ssid, aps[i].rssi, aps[i].secure ? "" : " open");
-        lv_obj_t *item = lv_list_add_button(list_aps, LV_SYMBOL_WIFI, text);
+        lv_obj_t *item = lv_obj_create(list_aps);
+        lv_obj_remove_style_all(item);
+        lv_obj_set_size(item, lv_pct(100), 54);
+        lv_obj_set_style_bg_color(item, lv_color_hex(UI_COLOR_TRACK), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(item, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_remove_flag(item, LV_OBJ_FLAG_PRESS_LOCK);       // sliding off a row is not a tap
         lv_obj_add_event_cb(item, ap_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        lv_obj_t *icon = lv_label_create(item);
+        lv_label_set_text(icon, LV_SYMBOL_WIFI);
+        lv_obj_align(icon, LV_ALIGN_LEFT_MID, 18, 0);
+        // Weak networks have a pale icon
+        lv_obj_set_style_text_color(icon, lv_color_hex(aps[i].rssi > -70 ? UI_COLOR_ACCENT : 0x8FA6AD), 0);
+        lv_obj_t *name = lv_label_create(item);
+        lv_label_set_text(name, aps[i].ssid);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_size(name, 270, lv_font_get_line_height(&ui_font_20));
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, 58, 0);
+        lv_obj_t *info = lv_label_create(item);
+        lv_label_set_text_fmt(info, "%s%d dBm", aps[i].secure ? "" : "open  ", aps[i].rssi);
+        lv_obj_set_style_text_font(info, &ui_font_14, 0);
+        lv_obj_align(info, LV_ALIGN_RIGHT_MID, -16, 0);
     }
-    lv_obj_remove_flag(list_aps, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
 }
 
 static void scan_clicked(lv_event_t *e)
@@ -233,12 +251,9 @@ static void wifi_page(void)
     lv_obj_t *row = row_create(wifi);
     btn_scan = button_create(row, LV_SYMBOL_REFRESH " Scan", scan_clicked);
     button_create(row, LV_SYMBOL_TRASH " Forget", forget_clicked);
-    list_aps = lv_list_create(root);
-    lv_obj_set_width(list_aps, lv_pct(100));
-    lv_obj_set_flex_grow(list_aps, 1);
-    lv_obj_set_style_radius(list_aps, 20, 0);
-    lv_obj_set_style_border_width(list_aps, 0, 0);
-    lv_obj_add_flag(list_aps, LV_OBJ_FLAG_HIDDEN);
+    list_aps = motion_scroller_create(root);
+    lv_obj_set_flex_flow(list_aps, LV_FLEX_FLOW_COLUMN);
+    lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
     update_wifi();
 }
 
@@ -396,9 +411,11 @@ static void update_menu(void)
 static void show_page(void *arg)
 {
     page = (page_t)(uintptr_t)arg;
+    motion_reveal_begin();
     lv_obj_clean(root);
     ui_app_title_set(root, pages[page].name);
     pages[page].build();
+    motion_reveal_side(true);
 }
 
 static void item_clicked(lv_event_t *e)
@@ -501,7 +518,9 @@ static bool settings_back(void)
     if (dialog) {
         dialog_close();
     } else if (page != PAGE_MENU) {
+        motion_reveal_begin();
         show_menu();
+        motion_reveal_side(false);
     } else {
         return false;
     }

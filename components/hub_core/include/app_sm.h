@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include "esp_err.h"
 #include "lvgl.h"
+#include "app_registry.h"
 #include "hub_events.h"
 
 typedef enum {
@@ -37,6 +38,8 @@ typedef struct {
     lv_obj_t *(*get_home_screen)(void);
     lv_obj_t *(*create_app_screen)(const char *title, bool fullscreen, lv_obj_t **content);
     lv_obj_t *(*create_error_screen)(const char *msg);
+    void (*switch_begin)(bool opening);                     // optional: pause drawing before a screen change
+    void (*switch_end)(bool opened);                        // optional: animate to the new screen
     void (*on_tick)(void);                                  // optional: status bar clock + health tick
     void (*on_hub_event)(hub_event_id_t event, int arg);    // optional: UI reactions to HUB_EVENTS
 } app_sm_hooks_t;
@@ -65,3 +68,8 @@ void app_sm_request_close(void);
 void app_sm_request_back(void);
 
 app_state_t app_sm_get_state(void);
+
+/**
+ * @brief The open app, or NULL. Call with the display lock held.
+ */
+const app_desc_t *app_sm_active_app(void);

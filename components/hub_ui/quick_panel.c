@@ -17,6 +17,7 @@
 #include "ui/quick_panel.h"
 
 #define ANIM_MS         240
+#define MAX_STEP        60          // rows per frame: a taller strip takes longer than 33 ms to draw
 #define REFRESH_MS      1000
 #define CHIP            52
 #define PLATE_RADIUS    28
@@ -89,6 +90,7 @@ static void page_ready(lv_image_dsc_t *img)
 static void set_height(void *obj, int32_t h)
 {
     int32_t old = lv_obj_get_height(panel);
+    h = LV_CLAMP(old - MAX_STEP, h, old + MAX_STEP);
     if (h == old) {
         return;
     }
@@ -102,8 +104,15 @@ static void set_height(void *obj, int32_t h)
     lv_obj_invalidate_area(lv_layer_top(), &strip);
 }
 
+static void curtain(int32_t to);
+
 static void anim_done(lv_anim_t *a)
 {
+    int32_t to = is_open ? UI_SCREEN_H : 0;
+    if (lv_obj_get_height(panel) != to) {
+        curtain(to);            // the time was over before all rows were drawn
+        return;
+    }
     if (!is_open) {
         lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
     }
@@ -116,7 +125,7 @@ static void curtain(int32_t to)
     lv_anim_set_var(&a, panel);
     lv_anim_set_exec_cb(&a, set_height);        // replaces a running animation
     lv_anim_set_values(&a, lv_obj_get_height(panel), to);
-    lv_anim_set_duration(&a, ANIM_MS);
+    lv_anim_set_duration(&a, LV_MAX(ANIM_MS * LV_ABS(to - lv_obj_get_height(panel)) / UI_SCREEN_H, 1));
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_set_completed_cb(&a, anim_done);
     lv_anim_start(&a);

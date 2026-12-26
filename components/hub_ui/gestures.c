@@ -5,6 +5,7 @@
 #include "app_sm.h"
 #include "ui/gestures.h"
 #include "ui/quick_panel.h"
+#include "ui/recents.h"
 #include "ui/ui_common.h"
 
 #define POLL_MS         16
@@ -14,6 +15,8 @@
 #define DIST_VERTICAL   36          // how far it has to go
 #define DIST_BACK       60
 #define BUBBLE          48
+#define HOLD_MS         280         // finger rests this long after swiping up: recent apps
+#define HOLD_MOVE       6
 
 typedef enum { EDGE_NONE, TOP, BOTTOM, LEFT, RIGHT } edge_t;
 
@@ -23,6 +26,9 @@ static edge_t edge;
 static lv_point_t start;
 static lv_obj_t *bubble;            // arrow that follows the finger on a back swipe
 static bool back_ready;
+static bool up_ready;               // swiped up far enough; letting go now means home
+static lv_point_t rest;             // where the finger rests, and since when
+static uint32_t rest_since;
 
 static void finish(void)
 {
@@ -49,13 +55,26 @@ static void back_swipe(int dist, int y)
     lv_obj_move_foreground(bubble);
 }
 
+static void go_home(void)
+{
+    recents_close();
+    if (app_sm_get_state() == APP_STATE_APP) {
+        app_sm_request_close();
+    }
+}
+
 static void poll(lv_timer_t *t)
 {
     if (lv_indev_get_state(touch) != LV_INDEV_STATE_PRESSED) {
         bool back = (edge == LEFT || edge == RIGHT) && back_ready;
+        bool home = edge == BOTTOM && up_ready;
         finish();
-        if (back) {
+        if (back && recents_is_open()) {
+            recents_close();
+        } else if (back) {
             app_sm_request_back();
+        } else if (home) {
+            go_home();
         }
         return;
     }
@@ -71,13 +90,22 @@ static void poll(lv_timer_t *t)
         }
         break;
     case BOTTOM:
-        if (-dy > DIST_VERTICAL && -dy > abs(dx)) {
+        if (!up_ready && -dy > DIST_VERTICAL && -dy > abs(dx)) {
             lv_indev_wait_release(touch);
-            finish();
+            up_ready = true;
+            rest = p;
+            rest_since = lv_tick_get();
             if (quick_panel_is_open()) {
+                finish();
                 quick_panel_close();
-            } else {
-                app_sm_request_close();
+            }
+        } else if (up_ready) {
+            if (abs(p.x - rest.x) > HOLD_MOVE || abs(p.y - rest.y) > HOLD_MOVE) {
+                rest = p;
+                rest_since = lv_tick_get();
+            } else if (lv_tick_elaps(rest_since) > HOLD_MS && !recents_is_open()) {
+                finish();
+                recents_open();
             }
         }
         break;
@@ -98,10 +126,11 @@ static void pressed(lv_event_t *e)
     }
     touch = lv_indev_active();
     lv_indev_get_point(touch, &start);
-    bool panel = quick_panel_is_open(), app = app_sm_get_state() == APP_STATE_APP;
+    bool panel = quick_panel_is_open();
+    bool app = app_sm_get_state() == APP_STATE_APP || recents_is_open();
     if (start.y < EDGE_TOP && !panel) {
         edge = TOP;
-    } else if (start.y >= UI_SCREEN_H - EDGE_BOTTOM && (panel || app)) {
+    } else if (start.y >= UI_SCREEN_H - EDGE_BOTTOM) {
         edge = BOTTOM;
     } else if (start.x < EDGE_SIDE && app && !panel) {
         edge = LEFT;
@@ -111,6 +140,7 @@ static void pressed(lv_event_t *e)
         return;
     }
     back_ready = false;
+    up_ready = false;
     lv_timer_resume(timer);
 }
 

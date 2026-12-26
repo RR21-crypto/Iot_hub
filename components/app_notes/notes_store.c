@@ -29,20 +29,39 @@ static bool parse_id(const char *name, uint32_t *id)
     return true;
 }
 
-static void read_title(uint32_t id, char *title, size_t len)
+// Cut a UTF-8 text at `max` bytes without splitting a character
+static void copy_text(char *dst, const char *src, size_t len, size_t max)
 {
-    char path[NOTE_PATH_LEN];
-    note_path(path, sizeof(path), id);
-    title[0] = '\0';
+    size_t n = len < max - 1 ? len : max - 1;
+    while (n < len && n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) {
+        n--;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void read_head(note_info_t *note)
+{
+    char path[NOTE_PATH_LEN], text[NOTES_TITLE_LEN + NOTES_PREVIEW_LEN + 8];
+    note_path(path, sizeof(path), note->id);
+    size_t n = 0;
     FILE *f = fopen(path, "r");
     if (f) {
-        if (fgets(title, len, f)) {
-            title[strcspn(title, "\r\n")] = '\0';
-        }
+        n = fread(text, 1, sizeof(text) - 1, f);
         fclose(f);
     }
-    if (title[0] == '\0') {
-        snprintf(title, len, "(empty)");
+    text[n] = '\0';
+    size_t line = strcspn(text, "\r\n");
+    copy_text(note->title, text, line, sizeof(note->title));
+    const char *rest = text + line + strspn(text + line, "\r\n ");
+    copy_text(note->preview, rest, strlen(rest), sizeof(note->preview));
+    for (char *c = note->preview; *c; c++) {
+        if (*c == '\n' || *c == '\r') {
+            *c = ' ';
+        }
+    }
+    if (note->title[0] == '\0') {
+        strcpy(note->title, "(empty)");
     }
 }
 
@@ -70,7 +89,7 @@ int notes_store_list(note_info_t *out, int max)
 
     qsort(out, count, sizeof(out[0]), newest_first);
     for (int i = 0; i < count; i++) {
-        read_title(out[i].id, out[i].title, sizeof(out[i].title));
+        read_head(&out[i]);
     }
     return count;
 }

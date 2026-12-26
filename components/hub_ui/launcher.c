@@ -24,10 +24,12 @@
 
 static lv_obj_t *screen;
 static launcher_open_cb_t open_cb;
+static lv_area_t last_icon = { 200, 200, 279, 279 };
 
 static void icon_clicked(lv_event_t *e)
 {
     int index = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_get_coords(lv_event_get_target_obj(e), &last_icon);
     if (open_cb) {
         open_cb(index);
     }
@@ -124,4 +126,9 @@ lv_obj_t *launcher_create(launcher_open_cb_t on_open)
 lv_obj_t *launcher_screen(void)
 {
     return screen;
+}
+
+void launcher_last_icon(lv_area_t *area)
+{
+    *area = last_icon;
 }

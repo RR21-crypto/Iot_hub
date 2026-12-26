@@ -12,7 +12,9 @@
 #include "ui/gestures.h"
 #include "ui/island.h"
 #include "ui/launcher.h"
+#include "ui/motion.h"
 #include "ui/quick_panel.h"
+#include "ui/recents.h"
 #include "ui/statusbar.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
@@ -45,6 +47,25 @@ static lv_obj_t *create_app_screen(const char *title, bool fullscreen, lv_obj_t 
     lv_obj_remove_flag(area, LV_OBJ_FLAG_SCROLLABLE);
     *content = area;
     return scr;
+}
+
+static void switch_begin(bool opening)
+{
+    if (!opening) {
+        recents_capture();
+    }
+    motion_reveal_begin();
+}
+
+static void switch_end(bool opened)
+{
+    lv_area_t icon;
+    launcher_last_icon(&icon);
+    if (opened) {
+        motion_reveal_grow(&icon);
+    } else {
+        motion_reveal_shrink(&icon);
+    }
 }
 
 static void on_tick(void)
@@ -114,6 +135,8 @@ static const app_sm_hooks_t hooks = {
     .get_home_screen = launcher_screen,
     .create_app_screen = create_app_screen,
     .create_error_screen = ui_error_screen_create,
+    .switch_begin = switch_begin,
+    .switch_end = switch_end,
     .on_tick = on_tick,
     .on_hub_event = on_hub_event,
 };

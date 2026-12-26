@@ -22,6 +22,7 @@
 #include "app_sm.h"
 #include "hub_cmd.h"
 #include "ui/gestures.h"
+#include "ui/motion.h"
 #include "ui/ui_common.h"
 #include "services/dev_console.h"
 
@@ -74,7 +75,7 @@ static void cmd_tap(const char *args)
     printf("@@ok\n");
 }
 
-static void cmd_swipe(const char *args)
+static void swipe(const char *args, int hold_ms)
 {
     int x1, y1, x2, y2, ms = 300;
     if (sscanf(args, "%d %d %d %d %d", &x1, &y1, &x2, &y2, &ms) < 4 || !in_screen(x1, y1) || !in_screen(x2, y2)) {
@@ -91,10 +92,21 @@ static void cmd_swipe(const char *args)
         touch_x = x1 + (x2 - x1) * i / steps;
         touch_y = y1 + (y2 - y1) * i / steps;
     }
-    vTaskDelay(pdMS_TO_TICKS(30));
+    vTaskDelay(pdMS_TO_TICKS(hold_ms));
     touch_pressed = false;
     vTaskDelay(pdMS_TO_TICKS(60));
     printf("@@ok\n");
+}
+
+static void cmd_swipe(const char *args)
+{
+    swipe(args, 30);
+}
+
+// Like swipe, but the finger rests at the end
+static void cmd_hold(const char *args)
+{
+    swipe(args, 700);
 }
 
 /* ---------- screenshot ---------- */
@@ -248,6 +260,7 @@ static void cmd_frames(const char *args)
     lv_display_t *disp = lv_display_get_default();
     if (strcmp(args, "on") == 0 && !frames) {
         frames = heap_caps_calloc(1, sizeof(*frames), MALLOC_CAP_SPIRAM);
+        motion_shift_time();
         if (frames) {
             bsp_display_lock(0);
             lv_display_add_event_cb(disp, frames_event, LV_EVENT_RENDER_START, NULL);
@@ -261,6 +274,8 @@ static void cmd_frames(const char *args)
         lv_display_remove_event_cb_with_user_data(disp, frames_event, NULL);
         bsp_display_unlock();
         frames_print("redraw", frames->work, frames->works);
+        printf("redraw: shifting for scrolling took %.1f ms per redraw\n",
+               motion_shift_time() / 1000.0 / LV_MAX(1, frames->works));
         printf("redraw: copying to the screen took %.1f ms per redraw\n",
                frames->flush / 1000.0 / LV_MAX(1, frames->works));
         frames_print("frame gap", frames->gap, frames->gaps);
@@ -276,6 +291,7 @@ static const console_cmd_t builtin[] = {
     { "help",  cmd_help },
     { "tap",   cmd_tap },
     { "swipe", cmd_swipe },
+    { "hold",  cmd_hold },
     { "shot",  cmd_shot },
     { "open",  cmd_open },
     { "back",  cmd_back },

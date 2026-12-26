@@ -95,7 +95,13 @@ static bool action_open_app(const app_msg_t *msg)
     }
     active_app = app;
     app->create(content);
+    if (sm_hooks.switch_begin) {
+        sm_hooks.switch_begin(true);
+    }
     lv_screen_load(active_screen);
+    if (sm_hooks.switch_end) {
+        sm_hooks.switch_end(true);
+    }
     ESP_LOGI(TAG, "opened app '%s' (stack left: %u bytes)",
              app->name, (unsigned)uxTaskGetStackHighWaterMark(NULL));
     return true;
@@ -109,6 +115,9 @@ static bool action_close_app(const app_msg_t *msg)
     if (active_app && active_app->destroy) {
         active_app->destroy();
     }
+    if (sm_hooks.switch_begin) {
+        sm_hooks.switch_begin(false);
+    }
     if (sm_hooks.get_home_screen) {
         lv_obj_t *home = sm_hooks.get_home_screen();
         if (home) {
@@ -117,6 +126,9 @@ static bool action_close_app(const app_msg_t *msg)
     }
     if (active_screen) {
         lv_obj_delete(active_screen);
+    }
+    if (sm_hooks.switch_end) {
+        sm_hooks.switch_end(false);
     }
     ESP_LOGI(TAG, "closed app '%s'", active_app ? active_app->name : "?");
     active_app = NULL;
@@ -151,7 +163,7 @@ static void state_enter(app_state_t state)
 {
     if (state == APP_STATE_HOME && sm_hooks.get_home_screen) {
         lv_obj_t *home = sm_hooks.get_home_screen();
-        if (home) {
+        if (home && lv_screen_active() != home) {
             lv_screen_load(home);
         }
     } else if (state == APP_STATE_ERROR && sm_hooks.create_error_screen) {
@@ -247,6 +259,11 @@ void app_sm_request_back(void)
 {
     const app_msg_t msg = { .nav = APP_NAV_CLOSE, .arg = 1 };
     enqueue(&msg, 0);
+}
+
+const app_desc_t *app_sm_active_app(void)
+{
+    return active_app;
 }
 
 app_state_t app_sm_get_state(void)

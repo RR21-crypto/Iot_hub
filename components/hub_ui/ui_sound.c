@@ -36,11 +36,11 @@ bool ui_sound_is_enabled(void)
 static void stop(void)
 {
     steps_left = 0;
-    if (timer) {
+    if (timer) {                // no timer: the buzzer is already off
         lv_timer_delete(timer);
         timer = NULL;
+        bsp_buzzer_set(false);
     }
-    bsp_buzzer_set(false);
 }
 
 void ui_sound_set_enabled(bool on)
