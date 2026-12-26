@@ -34,6 +34,8 @@ static lv_indev_t *disp_indev = NULL;
 sdmmc_card_t *bsp_sdcard = NULL;    // Global uSD card handler
 static esp_lcd_touch_handle_t tp = NULL;
 static esp_lcd_panel_handle_t panel_handle = NULL;           // LCD panel handle
+static bool lcd_cmds_locked = false;
+static bool io_expander_pins_ready = false;
 
 
 static const st7701_lcd_init_cmd_t lcd_init_cmds[] = {
@@ -216,6 +218,22 @@ esp_err_t bsp_display_brightness_init(void)
 }
 
 
+static void bsp_exio_ensure_bl(void)
+{
+    if (io_expander_pins_ready) {
+        return;
+    }
+    if (!bsp_io_expander_init()) {
+        return;
+    }
+    // Configure ONLY BL_EN (EXIO2 / P1) as output HIGH (backlight ON).
+    // Leave BUZZER (EXIO6 / P5) in input/high-Z (OFF) until bsp_buzzer_set(true) is called,
+    // and never touch SD_CS (EXIO4 / P3) so its 10K pull-up keeps the TF slot in SDMMC mode.
+    esp_io_expander_set_dir(io_expander, BSP_EXIO_BL_EN, IO_EXPANDER_OUTPUT);
+    esp_io_expander_set_level(io_expander, BSP_EXIO_BL_EN, 1);
+    io_expander_pins_ready = true;
+}
+
 esp_err_t bsp_display_brightness_set(int brightness_percent)
 {
     if (brightness_percent > 100) {
@@ -226,7 +244,11 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
 
     ESP_LOGI(TAG, "Setting LCD backlight: %d%%", brightness_percent);
     if (BSP_LCD_BACKLIGHT == GPIO_NUM_NC) {
-        // No PWM backlight pin on this revision (LEDC never initialized): backlight is always on
+        // V3.0 backlight is on/off only via TCA9554 EXIO2 (P1), active-high
+        bsp_exio_ensure_bl();
+        if (io_expander) {
+            return esp_io_expander_set_level(io_expander, BSP_EXIO_BL_EN, brightness_percent > 0 ? 1 : 0);
+        }
         return ESP_OK;
     }
     // LEDC resolution set to 10bits, thus: 100% = 1023
@@ -235,6 +257,19 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
     BSP_ERROR_CHECK_RETURN_ERR(ledc_update_duty(LEDC_LOW_SPEED_MODE, LCD_LEDC_CH));
 
     return ESP_OK;
+}
+
+esp_err_t bsp_buzzer_set(bool on)
+{
+    if (!bsp_io_expander_init()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (on) {
+        esp_io_expander_set_dir(io_expander, BSP_EXIO_BUZZER, IO_EXPANDER_OUTPUT);
+        return esp_io_expander_set_level(io_expander, BSP_EXIO_BUZZER, 1);
+    }
+    esp_io_expander_set_level(io_expander, BSP_EXIO_BUZZER, 0);
+    return esp_io_expander_set_dir(io_expander, BSP_EXIO_BUZZER, IO_EXPANDER_INPUT);
 }
 
 esp_err_t bsp_display_backlight_off(void)
@@ -422,10 +457,10 @@ static lv_display_t *bsp_display_lcd_init()
             .mirror_y = false,
         },
         .flags = {
-            .sw_rotate = true,
+            .sw_rotate = false,     // saves 96 KB; ST7701 commands are locked after boot for MicroSD safety
             .buff_dma = false,
 #if CONFIG_BSP_DISPLAY_LVGL_PSRAM
-            .buff_spiram = false,
+            .buff_spiram = true,
 #endif
 #if CONFIG_BSP_DISPLAY_LVGL_FULL_REFRESH
             .full_refresh = 1,
@@ -439,7 +474,7 @@ static lv_display_t *bsp_display_lcd_init()
     };
     const lvgl_port_display_rgb_cfg_t rgb_cfg = {
         .flags = {
-#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE
+#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_HEIGHT > 0
             .bb_mode = 1,
 #else
             .bb_mode = 0,
@@ -451,10 +486,6 @@ static lv_display_t *bsp_display_lcd_init()
 #endif
         }
     };
-
-#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE
-    ESP_LOGW(TAG, "CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE");
-#endif
 
     return lvgl_port_add_disp_rgb(&disp_cfg, &rgb_cfg);
 }
@@ -497,6 +528,10 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
 
     BSP_NULL_CHECK(disp_indev = bsp_display_indev_init(disp), NULL);
 
+    // Lock ST7701 3-wire SPI commands now: panel IO stays alive holding CS (GPIO 42) HIGH,
+    // so GPIO 1/2 are safe to hand over to 1-bit SDMMC MicroSD.
+    bsp_display_lock_cmds();
+
     return disp;
 }
 
@@ -505,8 +540,22 @@ lv_indev_t *bsp_display_get_input_dev(void)
     return disp_indev;
 }
 
+void bsp_display_lock_cmds(void)
+{
+    lcd_cmds_locked = true;
+}
+
+bool bsp_display_cmds_locked(void)
+{
+    return lcd_cmds_locked;
+}
+
 void bsp_display_rotate(lv_display_t *disp, lv_display_rotation_t rotation)
 {
+    if (lcd_cmds_locked) {
+        ESP_LOGW(TAG, "bsp_display_rotate blocked: ST7701 SPI commands locked after SD handover");
+        return;
+    }
     lv_disp_set_rotation(disp, rotation);
 }
 
