@@ -128,6 +128,9 @@ static void on_hub_event(hub_event_id_t event, int arg)
     case HUB_EVT_SD_CHANGED:
         quick_panel_refresh();
         break;
+    case HUB_EVT_STORE_CHANGED:
+        launcher_reload();
+        break;
     default:
         break;
     }

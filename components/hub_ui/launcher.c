@@ -4,10 +4,13 @@
  * and press feedback are LVGL objects.
  */
 #include <stdint.h>
+#include <stdio.h>
 #include "app_registry.h"
+#include "services/store_svc.h"
 #include "ui/motion.h"
 #include "ui/ridge.h"
 #include "ui/ui_common.h"
+#include "ui/ui_sound.h"
 #include "ui/launcher.h"
 
 #define COLS            3
@@ -31,6 +34,7 @@
 static lv_obj_t *screen;
 static lv_obj_t *grid_layer;
 static lv_obj_t *dots_row;
+static lv_obj_t *menu_backdrop;
 static launcher_open_cb_t open_cb;
 static lv_area_t last_icon = { 200, 200, 279, 279 };
 
@@ -49,7 +53,8 @@ static void collect_apps(void)
 {
     grid_count = 0;
     for (size_t i = 0; i < app_registry_count() && grid_count < MAX_GRID_APPS; i++) {
-        if (!app_registry_get(i)->dock_only) {
+        const app_desc_t *app = app_registry_get(i);
+        if (!app->dock_only && !store_svc_app_hidden(app->name)) {
             grid_apps[grid_count++] = (int)i;
         }
     }
@@ -58,12 +63,123 @@ static void collect_apps(void)
     dock_count = 0;
     for (int pos = 1; pos <= DOCK_MAX; pos++) {
         for (size_t i = 0; i < app_registry_count(); i++) {
-            if (app_registry_get(i)->dock == pos) {
+            const app_desc_t *app = app_registry_get(i);
+            if (app->dock == pos && !store_svc_app_hidden(app->name)) {
                 dock_apps[dock_count++] = (int)i;
                 break;
             }
         }
     }
+}
+
+static void menu_close(void)
+{
+    if (menu_backdrop) {
+        lv_obj_delete(menu_backdrop);
+        menu_backdrop = NULL;
+    }
+}
+
+static void menu_cancel_clicked(lv_event_t *e)
+{
+    (void)e;
+    menu_close();
+}
+
+static void menu_remove_clicked(lv_event_t *e)
+{
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    const app_desc_t *app = app_registry_get(index);
+    char msg[64] = { 0 };
+    if (app) {
+        snprintf(msg, sizeof(msg), "Removed %s (restore in Store)", app->name);
+    }
+    menu_close();
+    if (app && store_svc_set_app_hidden(app->name, true) == ESP_OK) {
+        ui_sound_beep(1);
+        ui_toast_show(msg);
+    }
+}
+
+static void icon_long_pressed(lv_event_t *e)
+{
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    const app_desc_t *app = app_registry_get(index);
+    if (!app || !screen) {
+        return;
+    }
+    lv_indev_wait_release(lv_indev_active());
+    ui_sound_beep(1);
+    menu_close();
+
+    menu_backdrop = lv_obj_create(screen);
+    lv_obj_remove_style_all(menu_backdrop);
+    lv_obj_set_size(menu_backdrop, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_set_style_bg_color(menu_backdrop, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(menu_backdrop, LV_OPA_50, 0);
+    lv_obj_add_event_cb(menu_backdrop, menu_cancel_clicked, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *card = lv_obj_create(menu_backdrop);
+    lv_obj_set_size(card, 340, LV_SIZE_CONTENT);
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, lv_color_hex(UI_COLOR_SURFACE), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 24, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(ui_palette()->glass_border), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_pad_all(card, 20, 0);
+    lv_obj_set_style_pad_row(card, 12, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(card);
+    lv_label_set_text(title, app->name);
+    lv_obj_set_style_text_font(title, &ui_font_20, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(UI_COLOR_TEXT), 0);
+
+    bool can_hide = store_svc_app_can_hide(app->name);
+    lv_obj_t *hint = lv_label_create(card);
+    lv_obj_set_width(hint, lv_pct(100));
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_font(hint, &ui_font_14, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    lv_label_set_text(hint, can_hide
+        ? "Remove from Home screen? You can restore it anytime in Store."
+        : "System app — always kept on Home.");
+
+    lv_obj_t *row = lv_obj_create(card);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 10, 0);
+
+    if (can_hide) {
+        lv_obj_t *btn_rm = lv_button_create(row);
+        lv_obj_set_height(btn_rm, 44);
+        lv_obj_set_flex_grow(btn_rm, 1);
+        lv_obj_set_style_radius(btn_rm, 14, 0);
+        lv_obj_set_style_shadow_width(btn_rm, 0, 0);
+        lv_obj_set_style_bg_color(btn_rm, lv_color_hex(0xB8463C), 0);
+        lv_obj_add_event_cb(btn_rm, menu_remove_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+        lv_obj_t *l_rm = lv_label_create(btn_rm);
+        lv_label_set_text(l_rm, LV_SYMBOL_TRASH " Remove");
+        lv_obj_set_style_text_font(l_rm, &ui_font_16, 0);
+        lv_obj_set_style_text_color(l_rm, lv_color_white(), 0);
+        lv_obj_center(l_rm);
+    }
+
+    lv_obj_t *btn_ok = lv_button_create(row);
+    lv_obj_set_height(btn_ok, 44);
+    lv_obj_set_flex_grow(btn_ok, 1);
+    lv_obj_set_style_radius(btn_ok, 14, 0);
+    lv_obj_set_style_shadow_width(btn_ok, 0, 0);
+    lv_obj_set_style_bg_color(btn_ok, lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_obj_add_event_cb(btn_ok, menu_cancel_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l_ok = lv_label_create(btn_ok);
+    lv_label_set_text(l_ok, can_hide ? "Cancel" : "OK");
+    lv_obj_set_style_text_font(l_ok, &ui_font_16, 0);
+    lv_obj_set_style_text_color(l_ok, lv_color_hex(UI_COLOR_TEXT), 0);
+    lv_obj_center(l_ok);
 }
 
 static void icon_clicked(lv_event_t *e)
@@ -123,7 +239,8 @@ static void widget_icon_create(lv_obj_t *parent, int index, int x, int y, bool d
     lv_obj_set_style_radius(btn, radius, 0);
     lv_obj_set_style_bg_color(btn, lv_color_white(), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(btn, icon_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+    lv_obj_add_event_cb(btn, icon_clicked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)index);
+    lv_obj_add_event_cb(btn, icon_long_pressed, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)index);
 
     bool baked_img = has_wall && img && img->header.cf == LV_COLOR_FORMAT_ARGB8888 && img->header.w == img->header.h;
     if (!has_wall) {
@@ -269,8 +386,28 @@ void launcher_apply_theme(void)
     if (!screen) {
         return;
     }
+    menu_close();
     lv_obj_set_style_bg_color(screen, lv_color_hex(UI_COLOR_BG), 0);
     lv_obj_set_style_text_color(screen, lv_color_hex(UI_COLOR_TEXT), 0);
+    lv_obj_set_style_bg_image_src(screen, NULL, 0);
+    for (int i = 0; i < MAX_PAGES; i++) {
+        ridge_image_free(page_walls[i]);
+        page_walls[i] = NULL;
+    }
+    render_page_widgets();
+    request_async_bake(current_page);
+}
+
+void launcher_reload(void)
+{
+    if (!screen) {
+        return;
+    }
+    menu_close();
+    collect_apps();
+    if (current_page >= pages_total) {
+        current_page = pages_total - 1;
+    }
     lv_obj_set_style_bg_image_src(screen, NULL, 0);
     for (int i = 0; i < MAX_PAGES; i++) {
         ridge_image_free(page_walls[i]);

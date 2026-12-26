@@ -145,12 +145,19 @@ static esp_err_t notify_report(uint16_t val_handle, const uint8_t *data, size_t 
 
 static void release_cb(void *arg)
 {
-    if (release_is_media) {
+    uint8_t zero[8] = { 0 };
+    portENTER_CRITICAL(&lock);
+    bool is_media = release_is_media;
+    if (is_media) {
         memset(media_report, 0, sizeof(media_report));
-        notify_report(hid_media_handle, media_report, sizeof(media_report));
     } else {
         memset(kb_report, 0, sizeof(kb_report));
-        notify_report(hid_kb_handle, kb_report, sizeof(kb_report));
+    }
+    portEXIT_CRITICAL(&lock);
+    if (is_media) {
+        notify_report(hid_media_handle, zero, sizeof(media_report));
+    } else {
+        notify_report(hid_kb_handle, zero, sizeof(kb_report));
     }
 }
 
@@ -597,13 +604,14 @@ esp_err_t bt_svc_hid_send_key(uint8_t modifiers, uint8_t keycode)
     if (!bt_svc_hid_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
+    uint8_t rpt[8] = { modifiers, 0, keycode, 0, 0, 0, 0, 0 };
     esp_timer_stop(release_timer);
-    memset(kb_report, 0, sizeof(kb_report));
-    kb_report[0] = modifiers;
-    kb_report[2] = keycode;
-    esp_err_t err = notify_report(hid_kb_handle, kb_report, sizeof(kb_report));
+    portENTER_CRITICAL(&lock);
+    memcpy(kb_report, rpt, sizeof(kb_report));
+    release_is_media = false;
+    portEXIT_CRITICAL(&lock);
+    esp_err_t err = notify_report(hid_kb_handle, rpt, sizeof(rpt));
     if (err == ESP_OK) {
-        release_is_media = false;
         esp_timer_start_once(release_timer, HID_RELEASE_US);
     }
     return err;
@@ -614,12 +622,14 @@ esp_err_t bt_svc_hid_send_media(uint16_t usage)
     if (!bt_svc_hid_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
+    uint8_t rpt[2] = { (uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8) };
     esp_timer_stop(release_timer);
-    media_report[0] = (uint8_t)(usage & 0xFF);
-    media_report[1] = (uint8_t)(usage >> 8);
-    esp_err_t err = notify_report(hid_media_handle, media_report, sizeof(media_report));
+    portENTER_CRITICAL(&lock);
+    memcpy(media_report, rpt, sizeof(media_report));
+    release_is_media = true;
+    portEXIT_CRITICAL(&lock);
+    esp_err_t err = notify_report(hid_media_handle, rpt, sizeof(rpt));
     if (err == ESP_OK) {
-        release_is_media = true;
         esp_timer_start_once(release_timer, HID_RELEASE_US);
     }
     return err;

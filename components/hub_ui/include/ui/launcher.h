@@ -27,3 +27,5 @@ int launcher_page_count(void);
 void launcher_set_page(int page);
 
 void launcher_apply_theme(void);
+
+void launcher_reload(void);

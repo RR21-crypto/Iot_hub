@@ -23,6 +23,7 @@
 #include "services/phase1_bench.h"
 #include "services/sd_svc.h"
 #include "services/storage.h"
+#include "services/store_svc.h"
 #include "services/time_svc.h"
 #include "services/weather_svc.h"
 #include "services/wifi_svc.h"
@@ -55,6 +56,7 @@ void app_main(void)
     if (storage_init() != ESP_OK) {
         ESP_LOGW(TAG, "storage not fully available");
     }
+    store_svc_init();
 
     // 2. Service events + the one network task; before WiFi, so no event is missed
     ESP_ERROR_CHECK(hub_events_init());
@@ -106,6 +108,7 @@ void app_main(void)
         sd_svc_register_console();
         bt_svc_register_console();
         mqtt_svc_register_console();
+        store_svc_register_console();
         phase1_bench_register_console();
     } else {
         ESP_LOGW(TAG, "dev console not started");

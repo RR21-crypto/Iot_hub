@@ -1,0 +1,5 @@
+config ANNA_APP_STORE
+    bool "Enable Store app"
+    default y
+    help
+        2-Tier Store for Stream Deck Content Packs, Home app management, and signed .aota Firmware Editions.
