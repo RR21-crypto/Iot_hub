@@ -8,12 +8,14 @@
 #include "freertos/task.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_timer.h"
 #include "bsp/esp-bsp.h"
 #include "main.h"
 #include "services/bt_svc.h"
 #include "services/ota_svc.h"
 #include "services/time_svc.h"
+#include "services/wifi_svc.h"
 #include "ui/launcher.h"
 #include "ui/quick_panel.h"
 #include "ui/statusbar.h"
@@ -99,6 +101,9 @@ static QueueHandle_t event_queue;
 static app_state_t current_state = APP_STATE_BOOT;
 static const app_desc_t *active_app;
 static lv_obj_t *active_screen;
+static int healthy_ticks;
+static bool got_wifi_ip;
+static int next_scan_try_tick = 15;
 
 /* ---------- actions (display lock is held) ---------- */
 
@@ -115,7 +120,16 @@ static bool open_app(const app_msg_t *msg)
         return false;
     }
     lv_obj_t *content;
-    active_screen = ui_app_screen_create(app->name, back_pressed, &content);
+    if (app->fullscreen) {
+        active_screen = ui_screen_create();
+        content = lv_obj_create(active_screen);
+        lv_obj_remove_style_all(content);
+        lv_obj_set_size(content, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H);
+        lv_obj_set_pos(content, 0, UI_STATUSBAR_H);
+        lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    } else {
+        active_screen = ui_app_screen_create(app->name, back_pressed, &content);
+    }
     active_app = app;
     app->create(content);
     lv_screen_load(active_screen);
@@ -143,6 +157,57 @@ static bool tick(const app_msg_t *msg)
     if (active_app && active_app->on_tick) {
         active_app->on_tick();
     }
+
+    // Safe rollback health check for pending OTA images (B3 + B4 + F1 + F2):
+    // - Never confirm if WiFi driver failed, NVS config read failed, or OTA server is down.
+    // - If a saved network hasn't connected (e.g. router off), retry a radio scan periodically
+    //   until one succeeds with status == 0 or the deadline passes.
+    // - Confirm only after 60 s of healthy UI once driver + OTA server are up AND
+    //   (no network saved OR got IP OR radio scan completed OR user turned WiFi off).
+    // - Force rollback if required checks fail past deadline.
+    if (ota_svc_is_pending_verify()) {
+        healthy_ticks++;
+        bool driver_ok = wifi_svc_is_driver_started();
+        bool ota_ok = ota_svc_is_running();
+        bool cfg_ok = false;
+        bool saved = wifi_svc_has_saved_network(&cfg_ok);
+
+        if ((!driver_ok || !cfg_ok || !ota_ok) && healthy_ticks >= 30) {
+            ESP_LOGE(TAG, "OTA health check failed (driver=%d cfg=%d ota=%d), rolling back",
+                     driver_ok, cfg_ok, ota_ok);
+            if (esp_ota_check_rollback_is_possible()) {
+                esp_ota_mark_app_invalid_rollback_and_reboot();
+            }
+            return true;
+        }
+
+        if (driver_ok && cfg_ok && ota_ok && saved && !got_wifi_ip
+                && !wifi_svc_scan_completed() && wifi_svc_is_enabled()
+                && healthy_ticks >= next_scan_try_tick) {
+            bsp_display_unlock();
+            esp_err_t serr = wifi_svc_scan_start();
+            bsp_display_lock(0);
+            if (serr == ESP_OK) {
+                ESP_LOGI(TAG, "OTA health check: WiFi radio scan started (t=%ds)", healthy_ticks);
+                next_scan_try_tick = healthy_ticks + 10;
+            } else {
+                ESP_LOGW(TAG, "OTA health check: scan attempt failed (%s), retrying", esp_err_to_name(serr));
+                next_scan_try_tick = healthy_ticks + 3;
+            }
+        }
+
+        if (driver_ok && cfg_ok && ota_ok && healthy_ticks >= 60) {
+            bool radio_off_by_user = !wifi_svc_is_enabled();
+            if (!saved || got_wifi_ip || wifi_svc_scan_completed() || radio_off_by_user) {
+                ota_svc_mark_valid();
+            } else if (healthy_ticks >= 90) {
+                ESP_LOGE(TAG, "OTA health check timed out without IP or completed scan, rolling back");
+                if (esp_ota_check_rollback_is_possible()) {
+                    esp_ota_mark_app_invalid_rollback_and_reboot();
+                }
+            }
+        }
+    }
     return true;
 }
 
@@ -156,10 +221,13 @@ static bool forward_to_app(const app_msg_t *msg)
 
 static bool wifi_up(const app_msg_t *msg)
 {
+    got_wifi_ip = true;
     statusbar_set_wifi(true);
     quick_panel_refresh();
+    // Run network sync outside the display lock; OTA validity is confirmed only by tick() at 60 s
+    bsp_display_unlock();
     time_svc_sync_start();
-    ota_svc_start();
+    bsp_display_lock(0);
     return forward_to_app(msg);
 }
 
@@ -199,7 +267,7 @@ static bool bt_message(const app_msg_t *msg)
     if (bt_svc_get_message(text, sizeof(text))) {
         ui_toast_show(text);
     }
-    return true;
+    return forward_to_app(msg);
 }
 
 static void state_enter(app_state_t state)
@@ -268,6 +336,11 @@ bool app_sm_post(app_event_t event, int arg)
 void app_sm_request_open(int app_index)
 {
     app_sm_post(APP_EVT_APP_OPEN, app_index);
+}
+
+void app_sm_request_close(void)
+{
+    app_sm_post(APP_EVT_APP_CLOSE, 0);
 }
 
 esp_err_t app_sm_start(void)

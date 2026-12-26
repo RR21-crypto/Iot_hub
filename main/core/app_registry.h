@@ -20,10 +20,12 @@ typedef struct {
     const char *icon;                   // an LV_SYMBOL_... string
     const lv_image_dsc_t *icon_img;     // optional: a picture instead of `icon` (square, any size)
     uint32_t color;                     // icon background, 0xRRGGBB
+    bool fullscreen;                    // no title bar: `parent` is everything under the status bar
+                                        // (480 x 448) and the app draws its own back button
     void (*create)(lv_obj_t *parent);   // build the UI inside `parent` (the area under the title bar)
     void (*destroy)(void);              // optional: free what LVGL does not own (buffers, timers)
     void (*on_tick)(void);              // optional: called once per second while the app is open
-    void (*on_event)(app_event_t event, int arg);   // optional: WIFI_*, TIME_SYNCED, OTA_PROGRESS
+    void (*on_event)(app_event_t event, int arg);   // optional: WIFI_*, TIME_SYNCED, OTA_PROGRESS, BT_*, WEATHER_*
 } app_desc_t;
 
 size_t app_registry_count(void);

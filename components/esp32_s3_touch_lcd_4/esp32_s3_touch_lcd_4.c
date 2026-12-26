@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_interface.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_io_additions.h"
 #include "esp_err.h"
@@ -34,6 +35,8 @@ static lv_indev_t *disp_indev = NULL;
 sdmmc_card_t *bsp_sdcard = NULL;    // Global uSD card handler
 static esp_lcd_touch_handle_t tp = NULL;
 static esp_lcd_panel_handle_t panel_handle = NULL;           // LCD panel handle
+static bool lcd_cmds_locked = false;
+static bool io_expander_pins_ready = false;
 
 
 static const st7701_lcd_init_cmd_t lcd_init_cmds[] = {
@@ -148,44 +151,13 @@ esp_err_t bsp_spiffs_unmount(void)
 
 esp_err_t bsp_sdcard_mount(void)
 {
-    const esp_vfs_fat_sdmmc_mount_config_t mount_config = {
-#ifdef CONFIG_BSP_SD_FORMAT_ON_MOUNT_FAIL
-        .format_if_mount_failed = true,
-#else
-        .format_if_mount_failed = false,
-#endif
-        .max_files = 5,
-        .allocation_unit_size = 16 * 1024
-    };
-
-    const sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    const sdmmc_slot_config_t slot_config = {
-        .clk = BSP_SD_CLK,
-        .cmd = BSP_SD_CMD,
-        .d0 = BSP_SD_D0,
-        .d1 = GPIO_NUM_NC,
-        .d2 = GPIO_NUM_NC,
-        .d3 = GPIO_NUM_NC,
-        .d4 = GPIO_NUM_NC,
-        .d5 = GPIO_NUM_NC,
-        .d6 = GPIO_NUM_NC,
-        .d7 = GPIO_NUM_NC,
-        .cd = SDMMC_SLOT_NO_CD,
-        .wp = SDMMC_SLOT_NO_WP,
-        .width = 1,
-        .flags = 0,
-    };
-
-#if !CONFIG_FATFS_LONG_FILENAMES
-    ESP_LOGW(TAG, "Warning: Long filenames on SD card are disabled in menuconfig!");
-#endif
-
-    return esp_vfs_fat_sdmmc_mount(BSP_SD_MOUNT_POINT, &host, &slot_config, &mount_config, &bsp_sdcard);
+    ESP_LOGW(TAG, "bsp_sdcard_mount() is disabled on V3.0; use sd_svc (1-bit SDMMC after LCD lock)");
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 esp_err_t bsp_sdcard_unmount(void)
 {
-    return esp_vfs_fat_sdcard_unmount(BSP_SD_MOUNT_POINT, bsp_sdcard);
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 #define LCD_LEDC_CH            CONFIG_BSP_DISPLAY_BRIGHTNESS_LEDC_CH
@@ -216,6 +188,26 @@ esp_err_t bsp_display_brightness_init(void)
 }
 
 
+static void bsp_exio_ensure_bl(void)
+{
+    if (io_expander_pins_ready) {
+        return;
+    }
+    if (!bsp_io_expander_init()) {
+        return;
+    }
+    // Configure ONLY BL_EN (EXIO2 / P1) as output HIGH (backlight ON).
+    // Leave BUZZER (EXIO6 / P5) in input/high-Z (OFF) until bsp_buzzer_set(true) is called,
+    // and never touch SD_CS (EXIO4 / P3) so its 10K pull-up keeps the TF slot in SDMMC mode.
+    esp_err_t e1 = esp_io_expander_set_dir(io_expander, BSP_EXIO_BL_EN, IO_EXPANDER_OUTPUT);
+    esp_err_t e2 = (e1 == ESP_OK) ? esp_io_expander_set_level(io_expander, BSP_EXIO_BL_EN, 1) : e1;
+    if (e1 == ESP_OK && e2 == ESP_OK) {
+        io_expander_pins_ready = true;
+    } else {
+        ESP_LOGW(TAG, "EXIO backlight init I2C error: %s / %s", esp_err_to_name(e1), esp_err_to_name(e2));
+    }
+}
+
 esp_err_t bsp_display_brightness_set(int brightness_percent)
 {
     if (brightness_percent > 100) {
@@ -226,7 +218,11 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
 
     ESP_LOGI(TAG, "Setting LCD backlight: %d%%", brightness_percent);
     if (BSP_LCD_BACKLIGHT == GPIO_NUM_NC) {
-        // No PWM backlight pin on this revision (LEDC never initialized): backlight is always on
+        // V3.0 backlight is on/off only via TCA9554 EXIO2 (P1), active-high
+        bsp_exio_ensure_bl();
+        if (io_expander) {
+            return esp_io_expander_set_level(io_expander, BSP_EXIO_BL_EN, brightness_percent > 0 ? 1 : 0);
+        }
         return ESP_OK;
     }
     // LEDC resolution set to 10bits, thus: 100% = 1023
@@ -235,6 +231,19 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
     BSP_ERROR_CHECK_RETURN_ERR(ledc_update_duty(LEDC_LOW_SPEED_MODE, LCD_LEDC_CH));
 
     return ESP_OK;
+}
+
+esp_err_t bsp_buzzer_set(bool on)
+{
+    if (!bsp_io_expander_init()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (on) {
+        esp_io_expander_set_dir(io_expander, BSP_EXIO_BUZZER, IO_EXPANDER_OUTPUT);
+        return esp_io_expander_set_level(io_expander, BSP_EXIO_BUZZER, 1);
+    }
+    esp_io_expander_set_level(io_expander, BSP_EXIO_BUZZER, 0);
+    return esp_io_expander_set_dir(io_expander, BSP_EXIO_BUZZER, IO_EXPANDER_INPUT);
 }
 
 esp_err_t bsp_display_backlight_off(void)
@@ -384,6 +393,11 @@ esp_io_expander_handle_t bsp_io_expander_init(void)
 }
 
 
+esp_lcd_panel_handle_t bsp_display_get_panel(void)
+{
+    return panel_handle;
+}
+
 static lv_display_t *bsp_display_lcd_init()
 {
     esp_lcd_panel_io_handle_t io_handle = NULL;
@@ -417,10 +431,10 @@ static lv_display_t *bsp_display_lcd_init()
             .mirror_y = false,
         },
         .flags = {
-            .sw_rotate = true,
+            .sw_rotate = false,     // saves 96 KB; ST7701 commands are locked after boot for MicroSD safety
             .buff_dma = false,
 #if CONFIG_BSP_DISPLAY_LVGL_PSRAM
-            .buff_spiram = false,
+            .buff_spiram = true,
 #endif
 #if CONFIG_BSP_DISPLAY_LVGL_FULL_REFRESH
             .full_refresh = 1,
@@ -434,7 +448,7 @@ static lv_display_t *bsp_display_lcd_init()
     };
     const lvgl_port_display_rgb_cfg_t rgb_cfg = {
         .flags = {
-#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE
+#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_HEIGHT > 0
             .bb_mode = 1,
 #else
             .bb_mode = 0,
@@ -446,10 +460,6 @@ static lv_display_t *bsp_display_lcd_init()
 #endif
         }
     };
-
-#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE
-    ESP_LOGW(TAG, "CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE");
-#endif
 
     return lvgl_port_add_disp_rgb(&disp_cfg, &rgb_cfg);
 }
@@ -492,6 +502,10 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
 
     BSP_NULL_CHECK(disp_indev = bsp_display_indev_init(disp), NULL);
 
+    // Lock ST7701 3-wire SPI commands now: panel IO stays alive holding CS (GPIO 42) HIGH,
+    // so GPIO 1/2 are safe to hand over to 1-bit SDMMC MicroSD.
+    bsp_display_lock_cmds();
+
     return disp;
 }
 
@@ -500,8 +514,53 @@ lv_indev_t *bsp_display_get_input_dev(void)
     return disp_indev;
 }
 
+static esp_err_t locked_panel_noarg(esp_lcd_panel_t *panel)
+{
+    ESP_LOGW(TAG, "blocked ST7701 SPI panel command after SD handover");
+    return ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t locked_panel_bool(esp_lcd_panel_t *panel, bool arg)
+{
+    (void)arg;
+    ESP_LOGW(TAG, "blocked ST7701 SPI panel command after SD handover");
+    return ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t locked_panel_mirror(esp_lcd_panel_t *panel, bool x, bool y)
+{
+    (void)x;
+    (void)y;
+    ESP_LOGW(TAG, "blocked ST7701 SPI mirror command after SD handover");
+    return ESP_ERR_INVALID_STATE;
+}
+
+void bsp_display_lock_cmds(void)
+{
+    lcd_cmds_locked = true;
+    if (panel_handle) {
+        // Intercept every ST7701 3-wire SPI command op on the panel vtable so even direct
+        // lv_display_set_rotation() or esp_lcd_panel_mirror() calls cannot touch GPIO 1/2.
+        panel_handle->reset = locked_panel_noarg;
+        panel_handle->init = locked_panel_noarg;
+        panel_handle->mirror = locked_panel_mirror;
+        panel_handle->swap_xy = locked_panel_bool;
+        panel_handle->invert_color = locked_panel_bool;
+        panel_handle->disp_on_off = locked_panel_bool;
+    }
+}
+
+bool bsp_display_cmds_locked(void)
+{
+    return lcd_cmds_locked;
+}
+
 void bsp_display_rotate(lv_display_t *disp, lv_display_rotation_t rotation)
 {
+    if (lcd_cmds_locked) {
+        ESP_LOGW(TAG, "bsp_display_rotate blocked: ST7701 SPI commands locked after SD handover");
+        return;
+    }
     lv_disp_set_rotation(disp, rotation);
 }
 

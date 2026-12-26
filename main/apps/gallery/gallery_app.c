@@ -1,8 +1,9 @@
 /*
- * Gallery: browse the photos (.jpg) and animations (.gif) in /gallery.
+ * Gallery: browse photos (.jpg/.jpeg) and animations (.gif).
  *
- * JPGs are decoded by LVGL straight from the file ("S:/gallery/x.jpg").
- * GIFs are first copied into PSRAM: decoding every frame from flash would be too slow.
+ * Prefers MicroSD (/sdcard/anna/gallery) under an SD I/O lease when mounted and non-empty,
+ * otherwise falls back to internal LittleFS (/assets). Both JPGs and GIFs are loaded into
+ * PSRAM before decoding so LVGL never holds open SD handles across eject.
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -11,25 +12,32 @@
 #include <strings.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "services/sd_svc.h"
 #include "services/storage.h"
 #include "ui/ui_common.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
 #include "gallery_app.h"
 
 static const char *TAG = "gallery";
 
-#define GALLERY_MAX_FILES   32
-#define GALLERY_NAME_LEN    40
-#define GALLERY_PATH_LEN    (sizeof(STORAGE_LVGL_PREFIX STORAGE_GALLERY_PATH "/") + GALLERY_NAME_LEN)
+#define GALLERY_MAX_FILES       32
+#define GALLERY_NAME_LEN        40
+#define GALLERY_SD_DIR          SD_SVC_ROOT_DIR "/gallery"
+#define GALLERY_PATH_LEN        96
+#define GALLERY_MAX_JPG_BYTES   (2 * 1024 * 1024)
+#define GALLERY_MAX_GIF_BYTES   (4 * 1024 * 1024)
 
 static struct {
+    char base_dir[48];
+    bool from_sd;
     char names[GALLERY_MAX_FILES][GALLERY_NAME_LEN];
     int count;
     int index;
     lv_obj_t *view;         // area that holds the picture
     lv_obj_t *picture;      // current lv_image or lv_gif
     lv_obj_t *caption;
-    uint8_t *gif_data;      // PSRAM copy of the current GIF
-    lv_image_dsc_t gif_dsc;
+    uint8_t *img_data;      // PSRAM copy of the current JPG or GIF
+    lv_image_dsc_t img_dsc;
 } g;
 
 static bool has_ext(const char *name, const char *ext)
@@ -43,52 +51,143 @@ static int name_cmp(const void *a, const void *b)
     return strcmp(a, b);
 }
 
+static int scan_dir(const char *path, bool use_sd_lease)
+{
+    if (use_sd_lease && !sd_svc_io_begin()) {
+        return 0;
+    }
+    int found = 0;
+    DIR *dir = opendir(path);
+    if (dir) {
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL && found < GALLERY_MAX_FILES) {
+            if ((has_ext(ent->d_name, ".jpg") || has_ext(ent->d_name, ".jpeg") || has_ext(ent->d_name, ".gif"))
+                    && strlen(ent->d_name) < GALLERY_NAME_LEN) {
+                strcpy(g.names[found++], ent->d_name);
+            }
+        }
+        closedir(dir);
+    }
+    if (use_sd_lease) {
+        sd_svc_io_end();
+    }
+    return found;
+}
+
 static void scan_files(void)
 {
     g.count = 0;
-    DIR *dir = opendir(STORAGE_GALLERY_PATH);
-    if (!dir) {
-        ESP_LOGW(TAG, "cannot open %s", STORAGE_GALLERY_PATH);
-        return;
-    }
-    struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL && g.count < GALLERY_MAX_FILES) {
-        if ((has_ext(ent->d_name, ".jpg") || has_ext(ent->d_name, ".jpeg") || has_ext(ent->d_name, ".gif"))
-                && strlen(ent->d_name) < GALLERY_NAME_LEN) {
-            strcpy(g.names[g.count++], ent->d_name);
+    g.from_sd = false;
+    strlcpy(g.base_dir, STORAGE_ASSETS_PATH, sizeof(g.base_dir));
+
+    // Prefer MicroSD (/sdcard/anna/gallery) when mounted and non-empty; fall back to /assets
+    if (sd_svc_is_mounted()) {
+        int n = scan_dir(GALLERY_SD_DIR, true);
+        if (n > 0) {
+            g.count = n;
+            g.from_sd = true;
+            strlcpy(g.base_dir, GALLERY_SD_DIR, sizeof(g.base_dir));
         }
     }
-    closedir(dir);
-    qsort(g.names, g.count, GALLERY_NAME_LEN, name_cmp);
-    ESP_LOGI(TAG, "%d file(s) in %s", g.count, STORAGE_GALLERY_PATH);
+    if (g.count == 0) {
+        g.count = scan_dir(STORAGE_ASSETS_PATH, false);
+    }
+    if (g.count > 0) {
+        qsort(g.names, g.count, GALLERY_NAME_LEN, name_cmp);
+    }
+    ESP_LOGI(TAG, "%d file(s) in %s", g.count, g.base_dir);
 }
 
 static void free_picture(void)
 {
     if (g.picture) {
-        lv_obj_delete(g.picture);   // delete the GIF widget before freeing the data it reads
+        lv_obj_delete(g.picture);   // delete the widget before dropping cache and freeing backing data
         g.picture = NULL;
     }
-    free(g.gif_data);
-    g.gif_data = NULL;
+    if (g.img_data) {
+        lv_image_cache_drop(&g.img_dsc);
+        free(g.img_data);
+        g.img_data = NULL;
+    }
+    memset(&g.img_dsc, 0, sizeof(g.img_dsc));
 }
 
-// Read a whole file into PSRAM
-static uint8_t *load_file(const char *path, size_t *size)
+// Extract width and height from JPEG SOF marker so LVGL's MEMFS TJPGD decoder gets real dimensions
+static bool parse_jpg_dimensions(const uint8_t *buf, size_t len, uint16_t *w, uint16_t *h)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    if (!buf || len < 4 || buf[0] != 0xFF || buf[1] != 0xD8) {
+        return false;
+    }
+    size_t i = 2;
+    while (i + 1 < len) {
+        if (buf[i] != 0xFF) {
+            i++;
+            continue;
+        }
+        while (i < len && buf[i] == 0xFF) {
+            i++;
+        }
+        if (i >= len) {
+            break;
+        }
+        uint8_t marker = buf[i++];
+        if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
+            continue;   // standalone marker without length
+        }
+        if (marker == 0xD9 || marker == 0xDA) {
+            break;      // EOI or Start of Scan
+        }
+        if (i + 2 > len) {
+            break;
+        }
+        uint16_t seg_len = ((uint16_t)buf[i] << 8) | buf[i + 1];
+        if (seg_len < 2 || i + seg_len > len) {
+            break;
+        }
+        bool is_sof = (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC);
+        if (is_sof && seg_len >= 7) {
+            uint16_t jh = ((uint16_t)buf[i + 3] << 8) | buf[i + 4];
+            uint16_t jw = ((uint16_t)buf[i + 5] << 8) | buf[i + 6];
+            if (jw > 0 && jh > 0) {
+                *w = jw;
+                *h = jh;
+                return true;
+            }
+            return false;
+        }
+        i += seg_len;
+    }
+    return false;
+}
+
+// Read a whole file into PSRAM (with size cap and SD lease when reading from MicroSD)
+static uint8_t *load_file(const char *path, bool use_sd_lease, size_t max_bytes, size_t *size)
+{
+    if (use_sd_lease && !sd_svc_io_begin()) {
+        *size = 0;
         return NULL;
     }
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *buf = len > 0 ? heap_caps_malloc(len, MALLOC_CAP_SPIRAM) : NULL;
-    if (buf && fread(buf, 1, len, f) != (size_t)len) {
-        free(buf);
-        buf = NULL;
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf = NULL;
+    long len = 0;
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len > 0 && (size_t)len <= max_bytes) {
+            buf = heap_caps_malloc((size_t)len, MALLOC_CAP_SPIRAM);
+            if (buf && fread(buf, 1, (size_t)len, f) != (size_t)len) {
+                free(buf);
+                buf = NULL;
+            }
+        } else if (len > (long)max_bytes) {
+            ESP_LOGW(TAG, "%s too large (%ld > %u bytes)", path, len, (unsigned)max_bytes);
+        }
+        fclose(f);
     }
-    fclose(f);
+    if (use_sd_lease) {
+        sd_svc_io_end();
+    }
     *size = buf ? (size_t)len : 0;
     return buf;
 }
@@ -96,32 +195,59 @@ static uint8_t *load_file(const char *path, size_t *size)
 static lv_obj_t *gif_create(const char *name)
 {
     char path[GALLERY_PATH_LEN];
-    snprintf(path, sizeof(path), STORAGE_GALLERY_PATH "/%.*s", GALLERY_NAME_LEN - 1, name);
+    snprintf(path, sizeof(path), "%s/%.*s", g.base_dir, GALLERY_NAME_LEN - 1, name);
 
     size_t size;
-    g.gif_data = load_file(path, &size);
-    if (!g.gif_data) {
+    g.img_data = load_file(path, g.from_sd, GALLERY_MAX_GIF_BYTES, &size);
+    if (!g.img_data) {
         ESP_LOGE(TAG, "cannot load %s", path);
         return NULL;
     }
-    g.gif_dsc = (lv_image_dsc_t) {
+    g.img_dsc = (lv_image_dsc_t) {
         .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RAW },
-        .data = g.gif_data,
+        .data = g.img_data,
         .data_size = size,
     };
     lv_obj_t *gif = lv_gif_create(g.view);
     lv_gif_set_color_format(gif, LV_COLOR_FORMAT_RGB565);
-    lv_gif_set_src(gif, &g.gif_dsc);
+    lv_gif_set_src(gif, &g.img_dsc);
     return gif;
 }
 
 static lv_obj_t *jpg_create(const char *name)
 {
     char path[GALLERY_PATH_LEN];
-    snprintf(path, sizeof(path), STORAGE_LVGL_PREFIX STORAGE_GALLERY_PATH "/%.*s", GALLERY_NAME_LEN - 1, name);
+    snprintf(path, sizeof(path), "%s/%.*s", g.base_dir, GALLERY_NAME_LEN - 1, name);
 
+    // Load into PSRAM under an SD lease (if on SD) so LVGL never holds open handles across eject,
+    // and use the same memory-backed MEMFS path for /assets so both sources behave identically.
+    size_t size = 0;
+    g.img_data = load_file(path, g.from_sd, GALLERY_MAX_JPG_BYTES, &size);
+    if (!g.img_data) {
+        ESP_LOGE(TAG, "cannot load %s", path);
+        return NULL;
+    }
+    uint16_t w = 0, h = 0;
+    if (!parse_jpg_dimensions(g.img_data, size, &w, &h)) {
+        ESP_LOGE(TAG, "invalid JPG header in %s", path);
+        free(g.img_data);
+        g.img_data = NULL;
+        return NULL;
+    }
+    g.img_dsc = (lv_image_dsc_t) {
+        .header = {
+            .magic = LV_IMAGE_HEADER_MAGIC,
+            .cf = LV_COLOR_FORMAT_RAW,
+            .w = w,
+            .h = h,
+            .stride = (uint32_t)w * 3,
+        },
+        .data = g.img_data,
+        .data_size = size,
+    };
+    lv_image_cache_drop(&g.img_dsc);
     lv_obj_t *img = lv_image_create(g.view);
-    lv_image_set_src(img, path);
+    lv_image_set_src(img, &g.img_dsc);
     return img;
 }
 
@@ -181,7 +307,7 @@ static void gallery_create(lv_obj_t *parent)
     scan_files();
     if (g.count == 0) {
         lv_obj_t *lbl = lv_label_create(parent);
-        lv_label_set_text(lbl, "Gallery is empty.\nPut photos in data/gallery,\nthen build & flash.");
+        lv_label_set_text(lbl, "Gallery is empty.\nPut JPG/GIF files in\n/sdcard/anna/gallery/\non a FAT32 MicroSD card.");
         lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_center(lbl);
         return;

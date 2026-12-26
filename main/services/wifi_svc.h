@@ -58,6 +58,27 @@ esp_err_t wifi_svc_set_enabled(bool enabled);
 bool wifi_svc_is_enabled(void);
 
 /**
+ * @brief Return true if the WiFi driver initialized and started cleanly.
+ */
+bool wifi_svc_is_driver_started(void);
+
+/**
+ * @brief Return true if a WiFi SSID is saved in NVS.
+ *        Sets *config_ok = false if reading NVS config failed (never confuses error with "unset").
+ */
+bool wifi_svc_has_saved_network(bool *config_ok);
+
+/**
+ * @brief Return true if at least one WiFi scan completed since boot (proves radio works even with router off).
+ */
+bool wifi_svc_scan_completed(void);
+
+/**
+ * @brief Unified BLE+WiFi power-save policy: uses WIFI_PS_MIN_MODEM while BLE is active, WIFI_PS_NONE otherwise.
+ */
+void wifi_svc_set_ble_coex(bool ble_active);
+
+/**
  * @brief Start scanning for networks (takes ~2 s, then APP_EVT_WIFI_SCAN_DONE is posted)
  */
 esp_err_t wifi_svc_scan_start(void);

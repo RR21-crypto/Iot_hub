@@ -11,6 +11,7 @@
 #include "main.h"
 #include "i2c/i2c_scan.h"
 #include "services/ota_svc.h"
+#include "services/sd_svc.h"
 #include "services/storage.h"
 #include "services/wifi_svc.h"
 #include "ui/ui_common.h"
@@ -296,8 +297,20 @@ static void settings_create(lv_obj_t *parent)
     lv_label_set_text_fmt(info_label_create(sys), "ESP-IDF %s", esp_get_idf_version());
     lbl_memory = info_label_create(sys);
     lbl_uptime = info_label_create(sys);
-    storage_label_create(sys, STORAGE_GALLERY, "Gallery");
+    storage_label_create(sys, STORAGE_ASSETS, "Assets");
     storage_label_create(sys, STORAGE_USER, "User data");
+    sd_status_t sd;
+    sd_svc_get_status(&sd);
+    if (sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY) {
+        lv_label_set_text_fmt(info_label_create(sys), "MicroSD: %llu / %llu MB (%lu kHz)",
+                              (unsigned long long)(sd.free_bytes / (1024 * 1024)),
+                              (unsigned long long)(sd.total_bytes / (1024 * 1024)),
+                              (unsigned long)sd.freq_khz);
+    } else {
+        lv_label_set_text_fmt(info_label_create(sys), "MicroSD: %s", sd_state_name(sd.state));
+    }
+    lv_label_set_text_fmt(info_label_create(sys), "Coredump: %s",
+                          storage_has_coredump() ? "crash dump stored" : "none");
 
     update_wifi();
     update_ota();

@@ -56,6 +56,13 @@ typedef struct {
 esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_handle_t *ret_panel, esp_lcd_panel_io_handle_t *ret_io);
 
 /**
+ * @brief Panel handle created by bsp_display_start() (NULL before), e.g. to read the frame buffer
+ *
+ * Added for this project (not in the Waveshare BSP).
+ */
+esp_lcd_panel_handle_t bsp_display_get_panel(void);
+
+/**
  * @brief Initialize display's brightness
  *
  * Brightness is controlled with PWM signal to a pin controlling backlight.

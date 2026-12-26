@@ -1,31 +1,37 @@
 /*
- * Storage on the internal flash: NVS (small settings, e.g. the WiFi network) and SPIFFS files:
- *   /gallery  photos and GIFs, rebuilt from data/gallery on every flash (read-only use)
- *   /user     notes and other user data, kept across flashes
- * LVGL opens files with the "S:" drive letter, e.g. "S:/gallery/anna.jpg".
+ * Internal flash storage: NVS (64 KB) + LittleFS partitions (/assets and /user),
+ * plus coredump status and user-data protection.
+ * LVGL opens files with the "S:" drive letter, e.g. "S:/assets/anna.jpg".
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include "esp_err.h"
 
-#define STORAGE_GALLERY_PATH    "/gallery"
+#define STORAGE_ASSETS_PATH     "/assets"
+#define STORAGE_GALLERY_PATH    STORAGE_ASSETS_PATH
 #define STORAGE_USER_PATH       "/user"
 #define STORAGE_LVGL_PREFIX     "S:"
 
 typedef enum {
-    STORAGE_GALLERY,
+    STORAGE_ASSETS,
+    STORAGE_GALLERY = STORAGE_ASSETS,
     STORAGE_USER,
 } storage_area_t;
 
-/**
- * @brief Init NVS and mount both SPIFFS partitions (the user partition is formatted on first use)
- *
- * @return ESP_OK if both are mounted; on failure the other one may still be usable
- */
 esp_err_t storage_init(void);
 
-/**
- * @brief Total and used bytes of a partition
- */
 esp_err_t storage_get_usage(storage_area_t area, size_t *total, size_t *used);
+
+bool storage_has_coredump(void);
+
+/**
+ * @brief Return true if NVS had to be erased during this boot (WiFi/settings reset).
+ */
+bool storage_nvs_was_erased(void);
+
+/**
+ * @brief Return true if /user failed to mount on a non-blank partition (not auto-formatted).
+ */
+bool storage_user_corrupt(void);

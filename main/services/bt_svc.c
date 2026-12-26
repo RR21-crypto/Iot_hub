@@ -16,6 +16,7 @@
 #include "main.h"
 #include "core/app_sm.h"
 #include "services/time_svc.h"
+#include "services/wifi_svc.h"
 #include "bt_svc.h"
 
 static const char *TAG = "bt_svc";
@@ -227,10 +228,13 @@ esp_err_t bt_svc_set_enabled(bool enabled)
 {
     status.enabled = enabled;
     if (enabled) {
+        // Unified BLE+WiFi coexistence policy: switch WiFi to MIN_MODEM while BLE is active
+        wifi_svc_set_ble_coex(true);
         if (!stack_started) {
             esp_err_t err = stack_start();      // advertising starts from on_sync
             if (err != ESP_OK) {
                 status.enabled = false;
+                wifi_svc_set_ble_coex(false);
                 return err;
             }
         } else {
@@ -242,10 +246,18 @@ esp_err_t bt_svc_set_enabled(bool enabled)
         if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
             ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
+        wifi_svc_set_ble_coex(false);
         ESP_LOGI(TAG, "off");
+    } else {
+        wifi_svc_set_ble_coex(false);
     }
     app_sm_post(APP_EVT_BT_CHANGED, status.connected);
     return ESP_OK;
+}
+
+bool bt_svc_is_enabled(void)
+{
+    return status.enabled;
 }
 
 void bt_svc_get_status(bt_svc_status_t *out)
