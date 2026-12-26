@@ -1,30 +1,5 @@
+# Apps are not listed: every component in components/ is linked, and apps register themselves.
 idf_component_register(SRCS "main.c"
-                            "core/app_registry.c"
-                            "core/app_sm.c"
-                            "ui/launcher.c"
-                            "ui/quick_panel.c"
-                            "ui/statusbar.c"
-                            "ui/ui_common.c"
-                            "apps/gallery/gallery_app.c"
-                            "apps/notes/notes_app.c"
-                            "apps/notes/notes_store.c"
-                            "apps/settings/settings_app.c"
-                            "apps/watch/watch_app.c"
-                            "apps/weather/weather_app.c"
-                            "assets/weather_icons.c"
-                            "services/bt_svc.c"
-                            "services/dev_console.c"
-                            "services/ota_svc.c"
-                            "services/phase1_bench.c"
-                            "services/sd_svc.c"
-                            "services/storage.c"
-                            "services/time_svc.c"
-                            "services/weather_svc.c"
-                            "services/wifi_svc.c"
-                            "i2c/i2c_scan.c"
-                            "rtc/rtc_time.c"
                        INCLUDE_DIRS "."
-                       REQUIRES esp32_s3_touch_lcd_4 esp_lcd esp_driver_i2c esp_driver_sdmmc esp_timer
-                                littlefs fatfs sdmmc nvs_flash espcoredump pcf85063
-                                esp_wifi esp_netif esp_event esp_http_server esp_http_client mqtt mbedtls
-                                app_update esp_app_format bt)
+                       REQUIRES hub_core hub_services hub_ui hub_dev esp32_s3_touch_lcd_4 pcf85063
+                                app_update)
