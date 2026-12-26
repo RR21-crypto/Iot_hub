@@ -81,11 +81,6 @@ static bool enqueue(const app_msg_t *msg, TickType_t wait_ticks)
     return true;
 }
 
-static void back_pressed(void)
-{
-    app_sm_request_close();
-}
-
 static bool action_open_app(const app_msg_t *msg)
 {
     const app_desc_t *app = app_registry_get((size_t)msg->arg);
@@ -94,7 +89,7 @@ static bool action_open_app(const app_msg_t *msg)
         return false;
     }
     lv_obj_t *content = NULL;
-    active_screen = sm_hooks.create_app_screen(app->name, app->fullscreen, back_pressed, &content);
+    active_screen = sm_hooks.create_app_screen(app->name, app->fullscreen, &content);
     if (!active_screen || !content) {
         return false;
     }
@@ -108,7 +103,9 @@ static bool action_open_app(const app_msg_t *msg)
 
 static bool action_close_app(const app_msg_t *msg)
 {
-    (void)msg;
+    if (msg->arg && active_app && active_app->on_back && active_app->on_back()) {
+        return false;       // the app closed a sub-page and stays open
+    }
     if (active_app && active_app->destroy) {
         active_app->destroy();
     }
@@ -244,6 +241,12 @@ void app_sm_request_close(void)
 {
     const app_msg_t msg = { .nav = APP_NAV_CLOSE };
     enqueue(&msg, pdMS_TO_TICKS(50));
+}
+
+void app_sm_request_back(void)
+{
+    const app_msg_t msg = { .nav = APP_NAV_CLOSE, .arg = 1 };
+    enqueue(&msg, 0);
 }
 
 app_state_t app_sm_get_state(void)

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "lvgl.h"
+#include "ui/ui_fonts.h"
 
 #define UI_SCREEN_W         480
 #define UI_SCREEN_H         480
@@ -19,8 +20,6 @@
 #define UI_COLOR_TEXT       0x0E2129
 #define UI_COLOR_TEXT_DIM   0x2B434C
 
-typedef void (*ui_back_cb_t)(void);
-
 /**
  * @brief Apply the light Ridge theme to the default display
  */
@@ -32,11 +31,16 @@ void ui_common_init(void);
 lv_obj_t *ui_screen_create(void);
 
 /**
- * @brief Screen for an app: title bar with a back button, and a content area under it
+ * @brief Screen for an app: title and a content area under it
  *
  * @param[out] content the area the app fills (480 x UI_CONTENT_H)
  */
-lv_obj_t *ui_app_screen_create(const char *title, ui_back_cb_t on_back, lv_obj_t **content);
+lv_obj_t *ui_app_screen_create(const char *title, lv_obj_t **content);
+
+/**
+ * @brief Change the title of an app screen, e.g. for a sub-page
+ */
+void ui_app_title_set(lv_obj_t *content, const char *title);
 
 /**
  * @brief Screen that only shows an error message
@@ -62,7 +66,7 @@ void ui_perf_monitor_set(bool show);
 bool ui_perf_monitor_get(void);
 
 /**
- * @brief Show a short message near the bottom of the screen for a few seconds (above everything)
+ * @brief Show a short message in the island at the top for a few seconds
  */
 void ui_toast_show(const char *text);
 
@@ -72,6 +76,11 @@ void ui_toast_show(const char *text);
 void ui_screen_off(void);
 
 void ui_screen_wake(void);
+
+/**
+ * @brief Glass look for a panel: see-through with a light edge
+ */
+void ui_glass_style(lv_obj_t *obj);
 
 /**
  * @brief Rounded panel ("card") that stacks its children vertically

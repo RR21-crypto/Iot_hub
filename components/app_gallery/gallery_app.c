@@ -327,7 +327,7 @@ static void gallery_create(lv_obj_t *parent)
     }
 
     g.caption = lv_label_create(parent);
-    lv_obj_set_style_text_font(g.caption, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(g.caption, &ui_font_14, 0);
     lv_obj_set_style_bg_color(g.caption, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(g.caption, LV_OPA_60, 0);
     lv_obj_set_style_pad_hor(g.caption, 10, 0);

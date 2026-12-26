@@ -13,6 +13,7 @@
 
 #define WEATHER_MAX_AGE_MIN     15
 #define SMALL_ICON_SIZE         36
+#define COLOR_SKY               0x3585AD
 
 static const char *const day_names[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 
@@ -124,16 +125,15 @@ static void render(void)
     }
     lv_image_set_src(img_now, icon_src(w.code));
     lv_obj_set_style_image_opa(img_now, LV_OPA_COVER, 0);
-    // LVGL's built-in fonts have no degree sign, so temperatures are shown as "31.2 C"
-    lv_label_set_text_fmt(lbl_temp, "%.1f C", w.temp);
+    lv_label_set_text_fmt(lbl_temp, "%.1f°", w.temp);
     lv_label_set_text(lbl_desc, weather_svc_describe(w.code));
-    lv_label_set_text_fmt(lbl_details, "Today %.0f / %.0f C    Humidity %d%%    Wind %.0f km/h",
+    lv_label_set_text_fmt(lbl_details, "Today %.0f° / %.0f°    Humidity %d%%    Wind %.0f km/h",
                           w.today_max, w.today_min, w.humidity, w.wind);
     for (int i = 0; i < WEATHER_FORECAST_DAYS; i++) {
         const weather_day_t *d = &w.days[i];
         lv_image_set_src(img_days[i], icon_src(d->code));
         lv_label_set_text_fmt(lbl_days[i], "%s   %s", day_names[d->wday % 7], weather_svc_describe(d->code));
-        lv_label_set_text_fmt(lbl_temps[i], "%.0f / %.0f C", d->temp_max, d->temp_min);
+        lv_label_set_text_fmt(lbl_temps[i], "%.0f° / %.0f°", d->temp_max, d->temp_min);
     }
     show_status();
 }
@@ -273,16 +273,25 @@ static void weather_create(lv_obj_t *parent)
     panel = NULL;
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 8, 0);
+    lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *top = row_create(parent);
     lbl_location = lv_label_create(top);
     lv_obj_set_flex_grow(lbl_location, 1);
     lv_label_set_long_mode(lbl_location, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(lbl_location, lv_font_get_line_height(&ui_font_20));
     lv_obj_set_style_text_color(lbl_location, lv_color_hex(UI_COLOR_ACCENT), 0);
     button_create(top, LV_SYMBOL_REFRESH, refresh_clicked);
     button_create(top, "Change", location_clicked);
 
-    lv_obj_t *now = row_create(parent);
+    // The icons are white and yellow, so they sit on sky blue
+    lv_obj_t *sky = ui_card_create(parent, NULL);
+    lv_obj_set_style_bg_color(sky, lv_color_hex(COLOR_SKY), 0);
+    lv_obj_set_style_bg_opa(sky, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(sky, 0, 0);
+    lv_obj_set_style_text_color(sky, lv_color_white(), 0);
+    lv_obj_set_style_pad_ver(sky, 8, 0);
+    lv_obj_t *now = row_create(sky);
     lv_obj_set_style_pad_column(now, 16, 0);
     img_now = icon_create(now, WEATHER_ICON_SIZE);
     lv_obj_t *col = lv_obj_create(now);
@@ -292,25 +301,28 @@ static void weather_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(col, 0, 0);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     lbl_temp = lv_label_create(col);
-    lv_obj_set_style_text_font(lbl_temp, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_font(lbl_temp, &ui_font_48, 0);
     lbl_desc = lv_label_create(col);
-    lv_obj_set_style_text_font(lbl_desc, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(lbl_desc, &ui_font_24, 0);
 
-    lbl_details = lv_label_create(parent);
-    lv_obj_set_style_text_font(lbl_details, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(lbl_details, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    lbl_details = lv_label_create(sky);
+    lv_obj_set_style_text_font(lbl_details, &ui_font_16, 0);
 
-    lv_obj_t *card = ui_card_create(parent, "Next days");
+    lv_obj_t *card = ui_card_create(parent, NULL);
+    lv_obj_set_style_pad_ver(card, 8, 0);
     for (int i = 0; i < WEATHER_FORECAST_DAYS; i++) {
         lv_obj_t *day = row_create(card);
         img_days[i] = icon_create(day, SMALL_ICON_SIZE);
+        lv_obj_set_style_bg_color(img_days[i], lv_color_hex(COLOR_SKY), 0);
+        lv_obj_set_style_bg_opa(img_days[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(img_days[i], 12, 0);
         lbl_days[i] = lv_label_create(day);
         lv_obj_set_flex_grow(lbl_days[i], 1);
         lbl_temps[i] = lv_label_create(day);
     }
 
     lbl_status = lv_label_create(parent);
-    lv_obj_set_style_text_font(lbl_status, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(lbl_status, &ui_font_14, 0);
     lv_obj_set_style_text_color(lbl_status, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
 
     loading = false;
@@ -356,6 +368,15 @@ static void weather_event(hub_event_id_t event, int arg)
     }
 }
 
+static bool weather_back(void)
+{
+    if (!panel) {
+        return false;
+    }
+    panel_close(NULL);
+    return true;
+}
+
 HUB_APP_ICON(app_icon, weather);
 
 static const app_desc_t weather_app = {
@@ -364,8 +385,10 @@ static const app_desc_t weather_app = {
     .icon_img = &app_icon,
     .color = 0x3585AD,
     .order = 20,
+    .dock = 2,
     .create = weather_create,
     .destroy = weather_destroy,
+    .on_back = weather_back,
     .on_tick = weather_tick,
     .on_event = weather_event,
 };

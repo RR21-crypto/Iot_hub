@@ -9,6 +9,8 @@
 #include "services/bt_svc.h"
 #include "services/ota_health.h"
 #include "services/time_svc.h"
+#include "ui/gestures.h"
+#include "ui/island.h"
 #include "ui/launcher.h"
 #include "ui/quick_panel.h"
 #include "ui/statusbar.h"
@@ -30,11 +32,10 @@ static void unlock_display(void)
 
 /* ---------- hooks: run in the state machine task with the display lock held ---------- */
 
-static lv_obj_t *create_app_screen(const char *title, bool fullscreen, app_sm_back_cb_t on_back,
-                                   lv_obj_t **content)
+static lv_obj_t *create_app_screen(const char *title, bool fullscreen, lv_obj_t **content)
 {
     if (!fullscreen) {
-        return ui_app_screen_create(title, on_back, content);
+        return ui_app_screen_create(title, content);
     }
     lv_obj_t *scr = ui_screen_create();
     lv_obj_t *area = lv_obj_create(scr);
@@ -63,7 +64,12 @@ static void show_ota_progress(int percent)
     } else {
         snprintf(text, sizeof(text), "Update %d%%", percent);
     }
-    statusbar_set_message(text);
+    if (percent < 0) {
+        island_hold(NULL, NULL);
+        island_message(LV_SYMBOL_WARNING, text);
+    } else {
+        island_hold(LV_SYMBOL_DOWNLOAD, text);
+    }
 }
 
 static void on_hub_event(hub_event_id_t event, int arg)
@@ -90,7 +96,7 @@ static void on_hub_event(hub_event_id_t event, int arg)
     case HUB_EVT_BT_MESSAGE: {
         char text[BT_SVC_MESSAGE_LEN + 1];
         if (bt_svc_get_message(text, sizeof(text))) {
-            ui_toast_show(text);
+            island_message(LV_SYMBOL_BLUETOOTH, text);
         }
         break;
     }
@@ -123,6 +129,7 @@ esp_err_t hub_shell_start(void)
     statusbar_create();
     quick_panel_create();
     bool ok = launcher_create(app_sm_request_open) != NULL;
+    gestures_create();
     unlock_display();
 
     app_sm_post_init(ok);

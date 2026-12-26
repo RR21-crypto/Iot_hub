@@ -1,5 +1,7 @@
 /*
- * Settings: WiFi (scan, connect, forget), firmware update over WiFi (OTA) and board info.
+ * Settings: a menu with one page per topic. WiFi (scan, connect, forget), display and sound,
+ * firmware update over WiFi (OTA), MicroSD and storage, board info.
+ * Every page fits on the screen, so there is no slow full-screen scrolling.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -16,8 +18,13 @@
 #include "services/storage.h"
 #include "services/wifi_svc.h"
 #include "ui/ui_common.h"
+#include "ui/ui_sound.h"
+
+typedef enum { PAGE_WIFI, PAGE_DISPLAY, PAGE_UPDATE, PAGE_STORAGE, PAGE_SYSTEM, PAGE_COUNT, PAGE_MENU } page_t;
 
 static lv_obj_t *root;
+static page_t page;
+static lv_obj_t *menu_state[PAGE_COUNT];
 static lv_obj_t *lbl_wifi;
 static lv_obj_t *btn_scan;
 static lv_obj_t *list_aps;
@@ -25,7 +32,6 @@ static lv_obj_t *lbl_update;
 static lv_obj_t *lbl_memory;
 static lv_obj_t *lbl_uptime;
 static lv_obj_t *dialog;            // password dialog, NULL when closed
-static lv_obj_t *sw_fps;
 static lv_obj_t *ta_password;
 
 static wifi_svc_ap_t aps[WIFI_SVC_MAX_APS];
@@ -68,6 +74,9 @@ static lv_obj_t *row_create(lv_obj_t *parent)
 
 static void update_wifi(void)
 {
+    if (page != PAGE_WIFI) {
+        return;
+    }
     wifi_svc_status_t st;
     wifi_svc_get_status(&st);
     switch (st.state) {
@@ -82,7 +91,7 @@ static void update_wifi(void)
                               st.ssid, st.ip, st.rssi, st.bssid);
         break;
     case WIFI_SVC_OFF:
-        lv_label_set_text(lbl_wifi, "WiFi is off. Turn it on in the quick panel (tap the status bar).");
+        lv_label_set_text(lbl_wifi, "WiFi is off. Turn it on in the Control Center (swipe down from the top).");
         break;
     case WIFI_SVC_FAILED:
         lv_label_set_text_fmt(lbl_wifi, "Failed to join %s: %s\nRetrying...", st.ssid, st.fail_reason);
@@ -92,6 +101,9 @@ static void update_wifi(void)
 
 static void update_ota(void)
 {
+    if (page != PAGE_UPDATE) {
+        return;
+    }
     wifi_svc_status_t st;
     wifi_svc_get_status(&st);
     const char *version = esp_app_get_description()->version;
@@ -180,6 +192,9 @@ static void ap_clicked(lv_event_t *e)
 
 static void show_scan_results(void)
 {
+    if (page != PAGE_WIFI) {
+        return;
+    }
     lv_label_set_text(lv_obj_get_child(btn_scan, 0), LV_SYMBOL_REFRESH " Scan");
     lv_obj_clean(list_aps);
     int n = wifi_svc_scan_results(aps, WIFI_SVC_MAX_APS);
@@ -211,55 +226,230 @@ static void forget_clicked(lv_event_t *e)
     update_ota();
 }
 
-/* ---------- display ---------- */
+static void wifi_page(void)
+{
+    lv_obj_t *wifi = ui_card_create(root, NULL);
+    lbl_wifi = info_label_create(wifi);
+    lv_obj_t *row = row_create(wifi);
+    btn_scan = button_create(row, LV_SYMBOL_REFRESH " Scan", scan_clicked);
+    button_create(row, LV_SYMBOL_TRASH " Forget", forget_clicked);
+    list_aps = lv_list_create(root);
+    lv_obj_set_width(list_aps, lv_pct(100));
+    lv_obj_set_flex_grow(list_aps, 1);
+    lv_obj_set_style_radius(list_aps, 20, 0);
+    lv_obj_set_style_border_width(list_aps, 0, 0);
+    lv_obj_add_flag(list_aps, LV_OBJ_FLAG_HIDDEN);
+    update_wifi();
+}
+
+/* ---------- display and sound ---------- */
 
 static void fps_changed(lv_event_t *e)
 {
-    ui_perf_monitor_set(lv_obj_has_state(sw_fps, LV_STATE_CHECKED));
+    ui_perf_monitor_set(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
 }
 
-static void display_card_create(lv_obj_t *parent)
+static void sound_changed(lv_event_t *e)
 {
-    lv_obj_t *card = ui_card_create(parent, LV_SYMBOL_EYE_OPEN "  Display");
+    ui_sound_set_enabled(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
+    ui_sound_beep(1);
+}
+
+static void switch_create(const char *name, const char *hint, bool on, lv_event_cb_t cb)
+{
+    lv_obj_t *card = ui_card_create(root, NULL);
     lv_obj_t *row = row_create(card);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_t *lbl = lv_label_create(row);
-    lv_label_set_text(lbl, "Show FPS / CPU");
-    sw_fps = lv_switch_create(row);
-    if (ui_perf_monitor_get()) {
-        lv_obj_add_state(sw_fps, LV_STATE_CHECKED);
-    }
-    lv_obj_add_event_cb(sw_fps, fps_changed, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_t *hint = info_label_create(card);
-    lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-    lv_label_set_text(hint, "Bottom left: frames per second and CPU load of the UI. "
-                            "It only counts frames where something changed on screen.");
+    lv_label_set_text(lv_label_create(row), name);
+    lv_obj_t *sw = lv_switch_create(row);
+    lv_obj_set_size(sw, 64, 34);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_obj_set_state(sw, LV_STATE_CHECKED, on);
+    lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_t *lbl = info_label_create(card);
+    lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    lv_label_set_text(lbl, hint);
 }
 
-/* ---------- system info ---------- */
-
-static void update_memory(void)
+static void display_page(void)
 {
-    lv_label_set_text_fmt(lbl_memory, "Internal RAM: %u KB free\nPSRAM: %u KB free",
-                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    switch_create("Sound", "Beeps, for example when a timer is done.", ui_sound_is_enabled(), sound_changed);
+    switch_create("Show FPS / CPU", "Bottom left: frames per second and CPU load of the UI. "
+                  "It only counts frames where something changed on screen.", ui_perf_monitor_get(), fps_changed);
 }
 
-static void update_uptime(void)
+/* ---------- update ---------- */
+
+static void update_page(void)
 {
-    uint32_t s = (uint32_t)(esp_timer_get_time() / 1000000);
-    lv_label_set_text_fmt(lbl_uptime, "Uptime: %02u:%02u:%02u",
-                          (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
+    lbl_update = info_label_create(ui_card_create(root, NULL));
+    update_ota();
 }
+
+/* ---------- storage ---------- */
 
 static void storage_label_create(lv_obj_t *card, storage_area_t area, const char *name)
 {
     size_t total, used;
     if (storage_get_usage(area, &total, &used) == ESP_OK) {
-        lv_label_set_text_fmt(info_label_create(card), "%s: %u / %u KB", name,
+        lv_label_set_text_fmt(info_label_create(card), "%s: %u of %u KB used", name,
                               (unsigned)(used / 1024), (unsigned)(total / 1024));
     }
+}
+
+static void storage_page(void)
+{
+    lv_obj_t *inside = ui_card_create(root, "Inside");
+    storage_label_create(inside, STORAGE_ASSETS, "Assets");
+    storage_label_create(inside, STORAGE_USER, "User data");
+
+    lv_obj_t *card = ui_card_create(root, "MicroSD");
+    sd_status_t sd;
+    sd_svc_get_status(&sd);
+    if (sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY) {
+        lv_label_set_text_fmt(info_label_create(card), "%u of %u MB free (%u kHz)",
+                              (unsigned)(sd.free_bytes / (1024 * 1024)), (unsigned)(sd.total_bytes / (1024 * 1024)),
+                              (unsigned)sd.freq_khz);
+    } else {
+        lv_label_set_text(info_label_create(card), sd_state_name(sd.state));
+    }
+}
+
+/* ---------- system info ---------- */
+
+static void update_system(void)
+{
+    if (page != PAGE_SYSTEM) {
+        return;
+    }
+    uint32_t s = (uint32_t)(esp_timer_get_time() / 1000000);
+    lv_label_set_text_fmt(lbl_memory, "RAM: %u KB free\nPSRAM: %u KB free",
+                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    lv_label_set_text_fmt(lbl_uptime, "Uptime: %02u:%02u:%02u",
+                          (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
+}
+
+static void system_page(void)
+{
+    lv_obj_t *sys = ui_card_create(root, NULL);
+    lv_label_set_text_fmt(info_label_create(sys), "Firmware %s\nESP-IDF %s",
+                          esp_app_get_description()->version, esp_get_idf_version());
+    lbl_memory = info_label_create(sys);
+    lbl_uptime = info_label_create(sys);
+    lv_label_set_text_fmt(info_label_create(sys), "Crash dump: %s", storage_has_coredump() ? "stored" : "none");
+
+    // Live I2C scan: shows what answers on the bus right now
+    lv_obj_t *i2c = ui_card_create(root, "I2C devices");
+    uint8_t devices[I2C_MAX_DEVICES];
+    size_t n = i2c_scan(bsp_i2c_get_handle(), devices, I2C_MAX_DEVICES);
+    char text[I2C_TEXT_LEN];
+    i2c_scan_format(devices, n > I2C_MAX_DEVICES ? I2C_MAX_DEVICES : n, text, sizeof(text));
+    lv_obj_t *lbl = info_label_create(i2c);
+    lv_obj_set_style_text_font(lbl, &ui_font_16, 0);
+    lv_label_set_text(lbl, text);
+    update_system();
+}
+
+/* ---------- menu ---------- */
+
+static const struct {
+    const char *icon;
+    const char *name;
+    uint32_t color;
+    void (*build)(void);
+} pages[PAGE_COUNT] = {
+    [PAGE_WIFI]    = { LV_SYMBOL_WIFI, "WiFi", 0x3585AD, wifi_page },
+    [PAGE_DISPLAY] = { LV_SYMBOL_EYE_OPEN, "Display and sound", 0xB8643C, display_page },
+    [PAGE_UPDATE]  = { LV_SYMBOL_DOWNLOAD, "Update", 0x4F8446, update_page },
+    [PAGE_STORAGE] = { LV_SYMBOL_SD_CARD, "Storage", 0xB9831F, storage_page },
+    [PAGE_SYSTEM]  = { LV_SYMBOL_SETTINGS, "System", 0x68787F, system_page },
+};
+
+static void update_menu(void)
+{
+    if (page != PAGE_MENU) {
+        return;
+    }
+    wifi_svc_status_t st;
+    wifi_svc_get_status(&st);
+    sd_status_t sd;
+    sd_svc_get_status(&sd);
+    const char *text[PAGE_COUNT] = {
+        [PAGE_WIFI] = st.state == WIFI_SVC_CONNECTED ? st.ssid
+                      : st.state == WIFI_SVC_OFF     ? "Off"
+                      : st.state == WIFI_SVC_NOT_SET ? "Not connected"
+                                                     : "Connecting...",
+        [PAGE_DISPLAY] = ui_sound_is_enabled() ? "Sound on" : "Muted",
+        [PAGE_UPDATE] = esp_app_get_description()->version,
+        [PAGE_STORAGE] = sd.state == SD_STATE_MOUNTED ? "MicroSD ready" : "No MicroSD",
+        [PAGE_SYSTEM] = "Memory, I2C",
+    };
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        if (lv_strcmp(lv_label_get_text(menu_state[i]), text[i]) != 0) {
+            lv_label_set_text(menu_state[i], text[i]);
+        }
+    }
+}
+
+static void show_page(void *arg)
+{
+    page = (page_t)(uintptr_t)arg;
+    lv_obj_clean(root);
+    ui_app_title_set(root, pages[page].name);
+    pages[page].build();
+}
+
+static void item_clicked(lv_event_t *e)
+{
+    lv_async_call(show_page, lv_event_get_user_data(e));    // not inside its own event: the menu gets deleted
+}
+
+static void show_menu(void)
+{
+    page = PAGE_MENU;
+    lv_obj_clean(root);
+    ui_app_title_set(root, "Settings");
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        lv_obj_t *item = lv_obj_create(root);
+        ui_glass_style(item);
+        lv_obj_set_size(item, lv_pct(100), 67);
+        lv_obj_set_style_pad_all(item, 0, 0);
+        lv_obj_set_style_bg_opa(item, LV_OPA_90, LV_STATE_PRESSED);
+        lv_obj_remove_flag(item, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(item, item_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+
+        lv_obj_t *chip = lv_obj_create(item);
+        lv_obj_remove_style_all(chip);
+        lv_obj_set_size(chip, 44, 44);
+        lv_obj_align(chip, LV_ALIGN_LEFT_MID, 12, 0);
+        lv_obj_set_style_radius(chip, 14, 0);
+        lv_obj_set_style_bg_color(chip, lv_color_hex(pages[i].color), 0);
+        lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_color(chip, lv_color_white(), 0);
+        lv_obj_remove_flag(chip, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *icon = lv_label_create(chip);
+        lv_label_set_text(icon, pages[i].icon);
+        lv_obj_center(icon);
+
+        lv_obj_t *name = lv_label_create(item);
+        lv_label_set_text(name, pages[i].name);
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, 70, 0);
+
+        lv_obj_t *arrow = lv_label_create(item);
+        lv_label_set_text(arrow, LV_SYMBOL_RIGHT);
+        lv_obj_set_style_text_font(arrow, &ui_font_16, 0);
+        lv_obj_set_style_text_color(arrow, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, -14, 0);
+
+        menu_state[i] = lv_label_create(item);
+        lv_label_set_text(menu_state[i], "");
+        lv_obj_set_style_text_font(menu_state[i], &ui_font_16, 0);
+        lv_obj_set_style_text_color(menu_state[i], lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        lv_obj_align(menu_state[i], LV_ALIGN_RIGHT_MID, -38, 0);
+    }
+    update_menu();
 }
 
 /* ---------- app callbacks ---------- */
@@ -269,67 +459,25 @@ static void settings_create(lv_obj_t *parent)
     root = parent;
     dialog = NULL;
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(parent, 12, 0);
-
-    lv_obj_t *wifi = ui_card_create(parent, LV_SYMBOL_WIFI "  WiFi");
-    lbl_wifi = info_label_create(wifi);
-    lv_obj_t *row = row_create(wifi);
-    btn_scan = button_create(row, LV_SYMBOL_REFRESH " Scan", scan_clicked);
-    button_create(row, LV_SYMBOL_TRASH " Forget", forget_clicked);
-    list_aps = lv_list_create(wifi);
-    lv_obj_set_size(list_aps, lv_pct(100), 220);
-    lv_obj_add_flag(list_aps, LV_OBJ_FLAG_HIDDEN);
-
-    display_card_create(parent);
-
-    lv_obj_t *update = ui_card_create(parent, LV_SYMBOL_DOWNLOAD "  Update firmware");
-    lbl_update = info_label_create(update);
-
-    // Live I2C scan: shows what answers on the bus right now
-    lv_obj_t *i2c = ui_card_create(parent, LV_SYMBOL_SHUFFLE "  I2C devices");
-    uint8_t devices[I2C_MAX_DEVICES];
-    size_t n = i2c_scan(bsp_i2c_get_handle(), devices, I2C_MAX_DEVICES);
-    char text[I2C_TEXT_LEN];
-    i2c_scan_format(devices, n > I2C_MAX_DEVICES ? I2C_MAX_DEVICES : n, text, sizeof(text));
-    lv_label_set_text(info_label_create(i2c), text);
-
-    lv_obj_t *sys = ui_card_create(parent, LV_SYMBOL_SETTINGS "  System");
-    lv_label_set_text_fmt(info_label_create(sys), "ESP-IDF %s", esp_get_idf_version());
-    lbl_memory = info_label_create(sys);
-    lbl_uptime = info_label_create(sys);
-    storage_label_create(sys, STORAGE_ASSETS, "Assets");
-    storage_label_create(sys, STORAGE_USER, "User data");
-    sd_status_t sd;
-    sd_svc_get_status(&sd);
-    if (sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY) {
-        lv_label_set_text_fmt(info_label_create(sys), "MicroSD: %llu / %llu MB (%lu kHz)",
-                              (unsigned long long)(sd.free_bytes / (1024 * 1024)),
-                              (unsigned long long)(sd.total_bytes / (1024 * 1024)),
-                              (unsigned long)sd.freq_khz);
-    } else {
-        lv_label_set_text_fmt(info_label_create(sys), "MicroSD: %s", sd_state_name(sd.state));
-    }
-    lv_label_set_text_fmt(info_label_create(sys), "Coredump: %s",
-                          storage_has_coredump() ? "crash dump stored" : "none");
-
-    update_wifi();
-    update_ota();
-    update_memory();
-    update_uptime();
+    lv_obj_set_style_pad_row(parent, 8, 0);
+    show_menu();
 }
 
 static void settings_destroy(void)
 {
     lv_async_call_cancel(dialog_close_async, NULL);
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        lv_async_call_cancel(show_page, (void *)(uintptr_t)i);
+    }
     dialog = NULL;      // deleted together with the screen
 }
 
 static void settings_tick(void)
 {
+    update_menu();
     update_wifi();
     update_ota();
-    update_memory();
-    update_uptime();
+    update_system();
 }
 
 static void settings_event(hub_event_id_t event, int arg)
@@ -341,12 +489,23 @@ static void settings_event(hub_event_id_t event, int arg)
         break;
     case HUB_EVT_WIFI_UP:
     case HUB_EVT_WIFI_DOWN:
-        update_wifi();
-        update_ota();
+        settings_tick();
         break;
     default:
         break;
     }
+}
+
+static bool settings_back(void)
+{
+    if (dialog) {
+        dialog_close();
+    } else if (page != PAGE_MENU) {
+        show_menu();
+    } else {
+        return false;
+    }
+    return true;
 }
 
 HUB_APP_ICON(app_icon, settings);
@@ -357,8 +516,11 @@ static const app_desc_t settings_app = {
     .icon_img = &app_icon,
     .color = 0x68787F,
     .order = 90,
+    .dock = 4,
+    .dock_only = true,
     .create = settings_create,
     .destroy = settings_destroy,
+    .on_back = settings_back,
     .on_tick = settings_tick,
     .on_event = settings_event,
 };

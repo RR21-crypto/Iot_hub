@@ -33,9 +33,9 @@ ridge_page_t *ridge_page_begin(bool soft);
 void ridge_page_glass(ridge_page_t *page, int x, int y, int w, int h, int radius, ridge_glass_t type, uint32_t tint);
 
 /**
- * @brief Draw an ARGB8888 picture
+ * @brief Draw a square ARGB8888 picture, scaled down to `size` pixels
  */
-void ridge_page_image(ridge_page_t *page, int x, int y, const lv_image_dsc_t *img);
+void ridge_page_image(ridge_page_t *page, int x, int y, int size, const lv_image_dsc_t *img);
 
 /**
  * @brief Turn the page into an image and free the page. The image stays in PSRAM until ridge_image_free().

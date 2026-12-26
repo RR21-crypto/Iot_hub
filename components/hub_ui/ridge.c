@@ -226,17 +226,26 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
     }
 }
 
-void ridge_page_image(ridge_page_t *p, int x, int y, const lv_image_dsc_t *img)
+void ridge_page_image(ridge_page_t *p, int x, int y, int size, const lv_image_dsc_t *img)
 {
-    for (int j = 0; j < img->header.h; j++) {
-        const uint8_t *s = img->data + j * img->header.stride;
-        uint8_t *o = p->out + ((y + j) * N + x) * 3;
-        for (int i = 0; i < img->header.w; i++, s += 4, o += 3) {
-            if (y + j < 0 || y + j >= N || x + i < 0 || x + i >= N) {
-                continue;
+    int n = img->header.w;
+    for (int j = LV_MAX(0, -y); j < size && y + j < N; j++) {
+        for (int i = LV_MAX(0, -x); i < size && x + i < N; i++) {
+            // Average the source pixels under this one, weighted by their opacity
+            uint32_t sum[3] = { 0 }, alpha = 0, count = 0;
+            for (int v = j * n / size; v < LV_MAX(j * n / size + 1, ((j + 1) * n + size - 1) / size); v++) {
+                const uint8_t *s = img->data + v * img->header.stride + i * n / size * 4;
+                for (int u = i * n / size; u < LV_MAX(i * n / size + 1, ((i + 1) * n + size - 1) / size); u++, s += 4) {
+                    for (int c = 0; c < 3; c++) {
+                        sum[c] += s[2 - c] * s[3];
+                    }
+                    alpha += s[3];
+                    count++;
+                }
             }
+            uint8_t *o = p->out + ((y + j) * N + x + i) * 3;
             for (int c = 0; c < 3; c++) {
-                o[c] += (s[2 - c] - o[c]) * s[3] / 255;
+                o[c] = (uint8_t)((sum[c] + o[c] * (255 * count - alpha)) / (255 * count));
             }
         }
     }

@@ -144,13 +144,9 @@ void quick_panel_close(void)
     curtain(0);
 }
 
-void quick_panel_toggle(void)
+bool quick_panel_is_open(void)
 {
-    if (is_open) {
-        quick_panel_close();
-    } else {
-        quick_panel_open();
-    }
+    return is_open;
 }
 
 static void panel_gesture(lv_event_t *e)
@@ -252,11 +248,11 @@ static void tile_create(int id, const char *symbol, const char *name, lv_event_c
     lv_obj_remove_flag(chip, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *icon = lv_label_create(chip);
     lv_label_set_text(icon, symbol);
-    lv_obj_set_style_text_font(icon, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(icon, &ui_font_24, 0);
     lv_obj_center(icon);
 
-    label_at(obj, 80, y + 2, text_w, &lv_font_montserrat_20, UI_COLOR_TEXT, name);
-    tiles[id].state = label_at(obj, 80, y + 29, text_w, &lv_font_montserrat_16, UI_COLOR_TEXT_DIM, "");
+    label_at(obj, 80, y + 2, text_w, &ui_font_20, UI_COLOR_TEXT, name);
+    tiles[id].state = label_at(obj, 80, y + 29, text_w, &ui_font_16, UI_COLOR_TEXT_DIM, "");
     tiles[id].chip = chip;
     tiles[id].icon = icon;
 }
@@ -284,7 +280,7 @@ static void sd_create(void)
     lv_obj_set_style_bg_color(sd_btn, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(sd_btn, LV_OPA_60, 0);
     lv_obj_set_style_text_color(sd_btn, lv_color_hex(UI_COLOR_TEXT), 0);
-    lv_obj_set_style_text_font(sd_btn, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(sd_btn, &ui_font_16, 0);
     lv_obj_add_event_cb(sd_btn, sd_clicked, LV_EVENT_CLICKED, NULL);
     sd_btn_text = lv_label_create(sd_btn);
     lv_label_set_text(sd_btn_text, "");
@@ -304,9 +300,9 @@ static void system_create(void)
     plate_create(SYSTEM, NULL);
     for (int i = 0; i < 4; i++) {
         int x = 8 + i * 108;
-        lv_obj_t *name = label_at(plate_obj[SYSTEM], x, 13, 108, &lv_font_montserrat_14, UI_COLOR_TEXT_DIM, names[i]);
+        lv_obj_t *name = label_at(plate_obj[SYSTEM], x, 13, 108, &ui_font_14, UI_COLOR_TEXT_DIM, names[i]);
         lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-        sys_value[i] = label_at(plate_obj[SYSTEM], x, 36, 108, &lv_font_montserrat_16, UI_COLOR_TEXT, "");
+        sys_value[i] = label_at(plate_obj[SYSTEM], x, 36, 108, &ui_font_16, UI_COLOR_TEXT, "");
         lv_obj_set_style_text_align(sys_value[i], LV_TEXT_ALIGN_CENTER, 0);
     }
 }

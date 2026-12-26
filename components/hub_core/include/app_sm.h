@@ -25,20 +25,17 @@ typedef enum {
     APP_NAV_INIT_DONE,
     APP_NAV_INIT_FAILED,
     APP_NAV_OPEN,           // arg = index in app_registry
-    APP_NAV_CLOSE,
+    APP_NAV_CLOSE,          // arg = 1: one step back, 0: straight home
     APP_NAV_TICK,           // once per second
     APP_NAV_HUB_EVENT,      // hub_event + arg forwarded from HUB_EVENTS
     APP_NAV_COUNT,
 } app_nav_event_t;
 
-typedef void (*app_sm_back_cb_t)(void);
-
 typedef struct {
     void (*lock_display)(void);
     void (*unlock_display)(void);
     lv_obj_t *(*get_home_screen)(void);
-    lv_obj_t *(*create_app_screen)(const char *title, bool fullscreen,
-                                   app_sm_back_cb_t on_back, lv_obj_t **content);
+    lv_obj_t *(*create_app_screen)(const char *title, bool fullscreen, lv_obj_t **content);
     lv_obj_t *(*create_error_screen)(const char *msg);
     void (*on_tick)(void);                                  // optional: status bar clock + health tick
     void (*on_hub_event)(hub_event_id_t event, int arg);    // optional: UI reactions to HUB_EVENTS
@@ -56,5 +53,15 @@ esp_err_t app_sm_start(void);
 
 bool app_sm_post_init(bool ok);
 void app_sm_request_open(int app_index);
+
+/**
+ * @brief Close the open app and go home
+ */
 void app_sm_request_close(void);
+
+/**
+ * @brief One step back: the app may close a sub-page (app_desc_t.on_back), otherwise go home
+ */
+void app_sm_request_back(void);
+
 app_state_t app_sm_get_state(void);

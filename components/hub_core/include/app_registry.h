@@ -23,9 +23,12 @@ typedef struct {
     const lv_image_dsc_t *(*get_icon_img)(void); // optional: dynamically loaded icon (NULL = use `icon`)
     uint32_t color;                         // icon background, 0xRRGGBB
     int order;                              // launcher sort order (lower appears first)
+    int dock;                               // position in the dock (1..4), 0 = not there
+    bool dock_only;                         // in the dock, not in the grid
     bool fullscreen;                        // no title bar: parent is 480 x 448 below status bar
     void (*create)(lv_obj_t *parent);       // build the UI inside parent
     void (*destroy)(void);                  // optional: free non-LVGL resources
+    bool (*on_back)(void);                  // optional: back swipe; close a sub-page and return true
     void (*on_tick)(void);                  // optional: called once per second while open
     void (*on_event)(hub_event_id_t event, int arg); // optional: forwarded HUB_EVENTS
 } app_desc_t;

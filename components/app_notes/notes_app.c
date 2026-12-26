@@ -152,8 +152,18 @@ static void notes_destroy(void)
     lv_async_call_cancel(show_list, NULL);
     lv_async_call_cancel(show_editor, NULL);
     if (n.editing) {
-        save_current();     // leaving with the back button keeps what was typed
+        save_current();     // going home keeps what was typed
     }
+}
+
+static bool notes_back(void)
+{
+    if (!n.editing) {
+        return false;
+    }
+    save_current();
+    show_list(NULL);
+    return true;
 }
 
 HUB_APP_ICON(app_icon, notes);
@@ -164,7 +174,9 @@ static const app_desc_t notes_app = {
     .icon_img = &app_icon,
     .color = 0xD39A2C,
     .order = 40,
+    .dock = 3,
     .create = notes_create,
     .destroy = notes_destroy,
+    .on_back = notes_back,
 };
 HUB_REGISTER_APP(notes_app);

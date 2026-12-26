@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "app_registry.h"
 #include "services/time_svc.h"
+#include "ui/island.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
 
@@ -105,7 +106,7 @@ static void clock_update(void)
 static void clock_tab_create(lv_obj_t *tab)
 {
     lv_obj_set_flex_align(tab, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lbl_clock = ui_digits_create(tab, &lv_font_montserrat_48);
+    lbl_clock = ui_digits_create(tab, &ui_font_48);
     lbl_date = lv_label_create(tab);
     lv_obj_set_style_text_color(lbl_date, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
     clock_update();
@@ -168,7 +169,7 @@ static void sw_lap_clicked(lv_event_t *e)
 
 static void stopwatch_tab_create(lv_obj_t *tab)
 {
-    lbl_sw = ui_digits_create(tab, &lv_font_montserrat_48);
+    lbl_sw = ui_digits_create(tab, &ui_font_48);
 
     lv_obj_t *row = row_create(tab);
     btn_sw_start = button_create(row, "", sw_start_clicked);
@@ -237,18 +238,21 @@ static void cd_reset_clicked(lv_event_t *e)
     cd_update_controls();
 }
 
-static void cd_alert(void)
+// Runs all the time, so the timer also rings when another app is open
+static void cd_check(lv_timer_t *t)
 {
+    if (!tm_cd.running || cd_left_us() > 0) {
+        return;
+    }
     tm_cd.running = false;
     tm_cd.left_us = 0;
-    cd_update_controls();
+    if (refresh_timer) {        // the app is open
+        cd_update_controls();
+    }
 
     ui_screen_wake();
     ui_sound_beep(3);
-    lv_obj_t *mbox = lv_msgbox_create(NULL);    // modal, on top of everything
-    lv_msgbox_add_title(mbox, LV_SYMBOL_BELL " Timer");
-    lv_msgbox_add_text(mbox, "Time is up!");
-    lv_msgbox_add_close_button(mbox);
+    island_hold(LV_SYMBOL_BELL, "Time is up!");     // until it is tapped
 }
 
 static lv_obj_t *roller_create(lv_obj_t *parent, const char *unit)
@@ -284,7 +288,7 @@ static void timer_tab_create(lv_obj_t *tab)
     roller_sec = roller_create(cd_picker, "sec");
     lv_roller_set_selected(roller_min, 5, LV_ANIM_OFF);
 
-    lbl_cd = ui_digits_create(tab, &lv_font_montserrat_48);
+    lbl_cd = ui_digits_create(tab, &ui_font_48);
     lv_obj_set_style_pad_ver(lbl_cd, 40, 0);
 
     lv_obj_t *row = row_create(tab);
@@ -301,9 +305,6 @@ static void refresh(lv_timer_t *t)
     format_duration(buf, sizeof(buf), sw_elapsed_us(), true);
     ui_digits_set_text(lbl_sw, buf);
 
-    if (tm_cd.running && cd_left_us() == 0) {
-        cd_alert();
-    }
     // Round up so the display shows 00:01 until the very end, never 00:00 while running
     format_duration(buf, sizeof(buf), cd_left_us() + 999999, false);
     ui_digits_set_text(lbl_cd, buf);
@@ -316,13 +317,30 @@ static void watch_create(lv_obj_t *parent)
 
     lv_obj_t *tv = lv_tabview_create(parent);
     lv_obj_set_style_bg_opa(tv, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_opa(lv_tabview_get_tab_bar(tv), LV_OPA_50, 0);
+    lv_obj_set_style_bg_opa(lv_tabview_get_tab_bar(tv), LV_OPA_TRANSP, 0);
     lv_obj_set_size(tv, lv_pct(100), lv_pct(100));
-    lv_tabview_set_tab_bar_size(tv, 48);
+    lv_tabview_set_tab_bar_size(tv, 52);
+    lv_obj_t *bar = lv_tabview_get_tab_bar(tv);
+    lv_obj_set_style_pad_hor(bar, 16, 0);
+    lv_obj_set_style_pad_ver(bar, 4, 0);
+    lv_obj_set_style_pad_column(bar, 8, 0);
+    // Sliding the full page is too slow for a smooth picture, so tabs switch at once
+    lv_obj_remove_flag(lv_tabview_get_content(tv), LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *t_clock = lv_tabview_add_tab(tv, "Clock");
     lv_obj_t *t_sw = lv_tabview_add_tab(tv, "Stopwatch");
     lv_obj_t *t_cd = lv_tabview_add_tab(tv, "Timer");
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *btn = lv_tabview_get_tab_button(tv, i);
+        lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_50, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(UI_COLOR_ACCENT), LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_text_color(btn, lv_color_white(), LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(btn, 0, LV_STATE_CHECKED);
+    }
     tab_setup(t_clock);
     tab_setup(t_sw);
     tab_setup(t_cd);
@@ -332,6 +350,10 @@ static void watch_create(lv_obj_t *parent)
     timer_tab_create(t_cd);
 
     refresh_timer = lv_timer_create(refresh, WATCH_REFRESH_MS, NULL);
+    static lv_timer_t *check_timer;
+    if (!check_timer) {
+        check_timer = lv_timer_create(cd_check, 200, NULL);
+    }
     refresh(refresh_timer);
 }
 
@@ -354,6 +376,7 @@ static const app_desc_t watch_app = {
     .icon_img = &app_icon,
     .color = 0x1D3C48,
     .order = 10,
+    .dock = 1,
     .create = watch_create,
     .destroy = watch_destroy,
     .on_tick = watch_tick,

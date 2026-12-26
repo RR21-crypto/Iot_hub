@@ -1,6 +1,6 @@
 /*
- * Status bar on the top layer (visible above every screen): clock, WiFi and Bluetooth icons.
- * Tap it or swipe down on it to open the quick panel.
+ * Status bar on the top layer (visible above every screen): date, the island
+ * with the clock (island.h), WiFi and Bluetooth icons.
  * Call every function with the display lock held.
  */
 #pragma once
@@ -18,8 +18,3 @@ void statusbar_set_time(const struct tm *now);
 void statusbar_set_wifi(bool connected);
 
 void statusbar_set_bt(bool enabled, bool connected);
-
-/**
- * @brief Show a short message instead of the app name (NULL restores the name)
- */
-void statusbar_set_message(const char *text);
