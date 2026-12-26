@@ -122,6 +122,7 @@ static void poll(lv_timer_t *t)
                 rest_since = lv_tick_get();
             } else if (lv_tick_elaps(rest_since) > HOLD_MS && !recents_is_open()) {
                 finish();
+                lv_refr_now(NULL);          // erase the pill before capturing the app snapshot
                 recents_open();
             }
         }

@@ -304,10 +304,10 @@ static void deleted(lv_event_t *e)
 lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const char *enter)
 {
     keyboard_t *k = calloc(1, sizeof(*k));
-    lv_obj_t *kb = lv_buttonmatrix_create(parent);
     if (!k) {
-        return kb;
+        return NULL;
     }
+    lv_obj_t *kb = lv_buttonmatrix_create(parent);
     k->textarea = textarea;
     k->enter = enter;
     lv_obj_remove_style_all(kb);

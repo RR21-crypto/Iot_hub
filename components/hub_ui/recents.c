@@ -1,6 +1,6 @@
 /*
- * Recent apps: horizontal card carousel (phone style). Swipe left/right to flip between recent
- * apps, swipe up or tap X to dismiss a card, tap the center card to jump to it.
+ * Recent apps: horizontal card carousel (phone style). Drag left/right at any speed to slide
+ * between recent apps, drag up or tap X to dismiss a card, tap the center card to jump to it.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -15,15 +15,20 @@
 #include "ui/recents.h"
 #include "ui/ui_common.h"
 
-#define MAX_CARDS   4
-#define PIC_W       240         // exact 1/2 of the app area (480 x 448)
-#define PIC_H       224
-#define CARD_PAD    12
-#define HEADER_H    40
-#define CARD_W      (PIC_W + CARD_PAD * 2)      // 264
-#define CARD_H      (PIC_H + HEADER_H + CARD_PAD * 2)   // 288
-#define CARD_Y      68
-#define SIDE_GAP    28          // gap between center card and peeking neighbors
+#define MAX_CARDS       4
+#define PIC_W           240         // exact 1/2 of the app area (480 x 448)
+#define PIC_H           224
+#define CARD_PAD        12
+#define HEADER_H        40
+#define CARD_W          (PIC_W + CARD_PAD * 2)              // 264
+#define CARD_H          (PIC_H + HEADER_H + CARD_PAD * 2)   // 288
+#define CARD_Y          68
+#define SIDE_GAP        28
+#define STEP_X          (CARD_W + SIDE_GAP)                 // 292
+#define CENTER_X        ((UI_SCREEN_W - CARD_W) / 2)        // 108
+#define DRAG_SLOP       14          // movement past this is a drag, never an accidental tap
+#define FLIP_DIST       45          // horizontal drag distance to switch cards
+#define DISMISS_DIST    65          // upward drag distance to close the focused card
 
 typedef struct {
     const app_desc_t *app;      // NULL: free
@@ -34,8 +39,17 @@ typedef struct {
 
 static card_t cards[MAX_CARDS];     // newest first
 static lv_obj_t *page;
+static lv_obj_t *box_prev, *box_cur, *box_next;
 static int focused;
 static bool private_mode;
+
+// Active finger drag state
+static bool drag_active;
+static bool drag_moved;
+static int drag_axis;               // 0 = undecided, 1 = horizontal, 2 = vertical
+static int drag_target;             // card index, or -1 for background
+static lv_point_t drag_start;
+static int drag_dx, drag_dy;
 
 static int card_count(void)
 {
@@ -161,16 +175,6 @@ static void focus_card(int next)
     motion_reveal_side(forward);
 }
 
-static void card_clicked(lv_event_t *e)
-{
-    int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (idx != focused) {
-        focus_card(idx);
-        return;
-    }
-    lv_async_call(open_app, (void *)cards[idx].app);    // deletes the page: not inside its own event
-}
-
 static void remove_index(int idx)
 {
     int n = card_count();
@@ -201,35 +205,120 @@ static void clear_all_clicked(lv_event_t *e)
     lv_async_call(close_async, NULL);
 }
 
-static void page_clicked(lv_event_t *e)
+static void reset_positions(void)
 {
-    if (lv_event_get_target_obj(e) == page) {
-        lv_async_call(close_async, NULL);
+    if (box_prev) {
+        lv_obj_set_pos(box_prev, CENTER_X - STEP_X, CARD_Y + 14);
+    }
+    if (box_cur) {
+        lv_obj_set_pos(box_cur, CENTER_X, CARD_Y);
+    }
+    if (box_next) {
+        lv_obj_set_pos(box_next, CENTER_X + STEP_X, CARD_Y + 14);
     }
 }
 
-static void page_gesture(lv_event_t *e)
+// Direct finger tracking: works at any swipe speed and guarantees a drag never opens an app
+static void drag_event(lv_event_t *e)
 {
+    lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_indev_active();
-    lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+    lv_point_t p;
+
+    if (code == LV_EVENT_PRESSED) {
+        if (!indev) {
+            return;
+        }
+        lv_indev_get_point(indev, &drag_start);
+        drag_active = true;
+        drag_moved = false;
+        drag_axis = 0;
+        drag_dx = 0;
+        drag_dy = 0;
+        drag_target = (int)(intptr_t)lv_event_get_user_data(e);
+        return;
+    }
+    if (!drag_active) {
+        return;
+    }
+    if (code == LV_EVENT_PRESSING) {
+        if (!indev) {
+            return;
+        }
+        lv_indev_get_point(indev, &p);
+        int dx = p.x - drag_start.x, dy = p.y - drag_start.y;
+        if (!drag_moved && (LV_ABS(dx) > DRAG_SLOP || LV_ABS(dy) > DRAG_SLOP)) {
+            drag_moved = true;
+            drag_axis = LV_ABS(dx) >= LV_ABS(dy) ? 1 : 2;
+        }
+        if (!drag_moved || !box_cur) {
+            return;
+        }
+        drag_dx = dx;
+        drag_dy = dy;
+        int n = card_count();
+        if (drag_axis == 1) {
+            // Rubber-band when dragging past the first or last card
+            bool past_edge = (dx > 0 && focused == 0) || (dx < 0 && focused + 1 >= n);
+            int shift = past_edge ? dx / 3 : LV_CLAMP(-STEP_X, dx, STEP_X);
+            if (box_prev) {
+                lv_obj_set_x(box_prev, CENTER_X - STEP_X + shift);
+            }
+            lv_obj_set_x(box_cur, CENTER_X + shift);
+            if (box_next) {
+                lv_obj_set_x(box_next, CENTER_X + STEP_X + shift);
+            }
+        } else if (dy < 0) {
+            lv_obj_set_y(box_cur, CARD_Y + LV_MAX(-140, dy));
+        }
+        return;
+    }
+
+    // Released or press lost
+    drag_active = false;
+    if (code == LV_EVENT_PRESS_LOST) {
+        reset_positions();
+        return;
+    }
     int n = card_count();
-    if (dir == LV_DIR_LEFT && focused + 1 < n) {
-        lv_indev_wait_release(indev);
-        focus_card(focused + 1);
-    } else if (dir == LV_DIR_RIGHT && focused > 0) {
-        lv_indev_wait_release(indev);
-        focus_card(focused - 1);
-    } else if (dir == LV_DIR_TOP && n > 0) {
-        lv_indev_wait_release(indev);
-        remove_index(focused);
+    if (drag_moved) {
+        if (drag_axis == 1 && drag_dx <= -FLIP_DIST && focused + 1 < n) {
+            focus_card(focused + 1);
+        } else if (drag_axis == 1 && drag_dx >= FLIP_DIST && focused > 0) {
+            focus_card(focused - 1);
+        } else if (drag_axis == 2 && drag_dy <= -DISMISS_DIST && n > 0) {
+            remove_index(focused);
+        } else {
+            reset_positions();
+        }
+        return;
+    }
+
+    // Stationary tap
+    if (drag_target < 0) {
+        lv_async_call(close_async, NULL);
+    } else if (drag_target != focused) {
+        focus_card(drag_target);
+    } else if (focused < n) {
+        lv_async_call(open_app, (void *)cards[focused].app);
     }
 }
 
-static void card_create(int i, int offset)
+static void attach_drag(lv_obj_t *obj, int target_id)
+{
+    static const lv_event_code_t codes[] = {
+        LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST
+    };
+    for (int i = 0; i < 4; i++) {
+        lv_obj_add_event_cb(obj, drag_event, codes[i], (void *)(intptr_t)target_id);
+    }
+}
+
+static lv_obj_t *card_create(int i, int offset)
 {
     card_t *c = &cards[i];
     bool center = offset == 0;
-    int x = (UI_SCREEN_W - CARD_W) / 2 + offset * (CARD_W + SIDE_GAP);
+    int x = CENTER_X + offset * STEP_X;
     int y = center ? CARD_Y : CARD_Y + 14;
 
     lv_obj_t *box = lv_obj_create(page);
@@ -243,7 +332,7 @@ static void card_create(int i, int offset)
     lv_obj_set_style_border_color(box, lv_color_hex(center ? UI_COLOR_ACCENT : ui_palette()->glass_border), 0);
     lv_obj_set_style_border_opa(box, center ? LV_OPA_60 : LV_OPA_40, 0);
     lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(box, card_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    attach_drag(box, i);
 
     // Header: color dot + app name + X button
     lv_obj_t *dot = lv_obj_create(box);
@@ -311,10 +400,16 @@ static void card_create(int i, int offset)
         lv_image_set_src(img, &c->img);
         lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
     }
+    return box;
 }
 
 static void page_build(void)
 {
+    box_prev = NULL;
+    box_cur = NULL;
+    box_next = NULL;
+    drag_active = false;
+
     int n = card_count();
     if (n == 0) {
         lv_obj_t *lbl = lv_label_create(page);
@@ -325,12 +420,12 @@ static void page_build(void)
     }
     // Draw peeking neighbors first, then centered card on top
     if (focused > 0) {
-        card_create(focused - 1, -1);
+        box_prev = card_create(focused - 1, -1);
     }
     if (focused + 1 < n) {
-        card_create(focused + 1, 1);
+        box_next = card_create(focused + 1, 1);
     }
-    card_create(focused, 0);
+    box_cur = card_create(focused, 0);
 
     // Page indicator dots
     if (n > 1) {
@@ -386,11 +481,10 @@ void recents_open(void)
     }
     lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(page, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_event_cb(page, page_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(page, page_gesture, LV_EVENT_GESTURE, NULL);
+    attach_drag(page, -1);
     lv_obj_move_to_index(page, 0);          // the status bar stays on top
     page_build();
-    motion_reveal_grow(&(lv_area_t) { 108, UI_SCREEN_H - 12, 372, UI_SCREEN_H - 1 });
+    motion_reveal_grow(&(lv_area_t) { CENTER_X, UI_SCREEN_H - 12, CENTER_X + CARD_W, UI_SCREEN_H - 1 });
 }
 
 void recents_close(void)
@@ -398,10 +492,14 @@ void recents_close(void)
     if (!page) {
         return;
     }
+    drag_active = false;
+    box_prev = NULL;
+    box_cur = NULL;
+    box_next = NULL;
     motion_reveal_begin();
     lv_obj_delete(page);
     page = NULL;
-    motion_reveal_shrink(&(lv_area_t) { 108, UI_SCREEN_H - 12, 372, UI_SCREEN_H - 1 });
+    motion_reveal_shrink(&(lv_area_t) { CENTER_X, UI_SCREEN_H - 12, CENTER_X + CARD_W, UI_SCREEN_H - 1 });
 }
 
 bool recents_is_open(void)
