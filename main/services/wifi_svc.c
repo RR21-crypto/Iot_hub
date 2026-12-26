@@ -209,6 +209,11 @@ bool wifi_svc_is_enabled(void)
     return radio_on;
 }
 
+bool wifi_svc_has_saved_network(void)
+{
+    return has_saved_network();
+}
+
 esp_err_t wifi_svc_scan_start(void)
 {
     if (!radio_on) {

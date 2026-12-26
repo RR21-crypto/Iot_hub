@@ -14,6 +14,7 @@
 #include "services/bt_svc.h"
 #include "services/ota_svc.h"
 #include "services/time_svc.h"
+#include "services/wifi_svc.h"
 #include "ui/launcher.h"
 #include "ui/quick_panel.h"
 #include "ui/statusbar.h"
@@ -99,6 +100,7 @@ static QueueHandle_t event_queue;
 static app_state_t current_state = APP_STATE_BOOT;
 static const app_desc_t *active_app;
 static lv_obj_t *active_screen;
+static int offline_ok_ticks;
 
 /* ---------- actions (display lock is held) ---------- */
 
@@ -152,6 +154,12 @@ static bool tick(const app_msg_t *msg)
     if (active_app && active_app->on_tick) {
         active_app->on_tick();
     }
+    // Safe rollback rule when no WiFi network is configured: confirm valid after 5 healthy ticks
+    if (ota_svc_is_pending_verify() && !wifi_svc_has_saved_network()) {
+        if (++offline_ok_ticks >= 5) {
+            ota_svc_mark_valid();
+        }
+    }
     return true;
 }
 
@@ -167,8 +175,13 @@ static bool wifi_up(const app_msg_t *msg)
 {
     statusbar_set_wifi(true);
     quick_panel_refresh();
+    // Run network/server setup outside the display lock
+    bsp_display_unlock();
     time_svc_sync_start();
-    ota_svc_start();
+    if (ota_svc_start() == ESP_OK && ota_svc_is_running()) {
+        ota_svc_mark_valid();
+    }
+    bsp_display_lock(0);
     return forward_to_app(msg);
 }
 

@@ -58,6 +58,11 @@ esp_err_t wifi_svc_set_enabled(bool enabled);
 bool wifi_svc_is_enabled(void);
 
 /**
+ * @brief Return true if a WiFi SSID is saved in NVS.
+ */
+bool wifi_svc_has_saved_network(void);
+
+/**
  * @brief Start scanning for networks (takes ~2 s, then APP_EVT_WIFI_SCAN_DONE is posted)
  */
 esp_err_t wifi_svc_scan_start(void);
