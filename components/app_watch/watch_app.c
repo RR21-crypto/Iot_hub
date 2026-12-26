@@ -179,6 +179,7 @@ static void stopwatch_tab_create(lv_obj_t *tab)
     list_laps = lv_list_create(tab);
     lv_obj_set_width(list_laps, lv_pct(90));
     lv_obj_set_flex_grow(list_laps, 1);
+    ui_glass_style(list_laps);
     // Laps are not kept while the app is closed, only their count
     if (sw.laps) {
         char text[32];
@@ -334,8 +335,9 @@ static void watch_create(lv_obj_t *parent)
         lv_obj_t *btn = lv_tabview_get_tab_button(tv, i);
         lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
-        lv_obj_set_style_bg_opa(btn, LV_OPA_50, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(ui_palette()->glass_bg), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_60, 0);
+        lv_obj_set_style_text_color(btn, lv_color_hex(UI_COLOR_TEXT), 0);
         lv_obj_set_style_bg_color(btn, lv_color_hex(UI_COLOR_ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_CHECKED);
         lv_obj_set_style_text_color(btn, lv_color_white(), LV_STATE_CHECKED);

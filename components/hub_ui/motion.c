@@ -13,7 +13,6 @@
 
 #define REVEAL_MS       260
 #define MAX_PIXELS      (UI_SCREEN_W * 60)  // new pixels per frame; more takes longer than 33 ms
-#define SHEET_COLOR     0xE9EFEE
 #define SHEET_TOP       14          // rounded part of the sheet above the moving rows
 
 /* ---------- reveal ---------- */
@@ -277,12 +276,13 @@ lv_obj_t *motion_scroller_create(lv_obj_t *parent)
         lv_display_add_event_cb(lv_display_get_default(), refresh_starts, LV_EVENT_REFR_START, NULL);
         hooked = true;
     }
+    uint32_t sheet_col = ui_night_is_enabled() ? UI_COLOR_SURFACE : 0xE9EFEE;
     lv_obj_t *sheet = lv_obj_create(parent);
     lv_obj_remove_style_all(sheet);
     lv_obj_set_width(sheet, lv_pct(100));
     lv_obj_set_flex_grow(sheet, 1);
     lv_obj_set_style_radius(sheet, 24, 0);
-    lv_obj_set_style_bg_color(sheet, lv_color_hex(SHEET_COLOR), 0);
+    lv_obj_set_style_bg_color(sheet, lv_color_hex(sheet_col), 0);
     lv_obj_set_style_bg_opa(sheet, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_top(sheet, SHEET_TOP, 0);
     lv_obj_remove_flag(sheet, LV_OBJ_FLAG_SCROLLABLE);
@@ -290,7 +290,7 @@ lv_obj_t *motion_scroller_create(lv_obj_t *parent)
     lv_obj_t *s = lv_obj_create(sheet);
     lv_obj_remove_style_all(s);
     lv_obj_set_size(s, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(s, lv_color_hex(SHEET_COLOR), 0);
+    lv_obj_set_style_bg_color(s, lv_color_hex(sheet_col), 0);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
     lv_obj_set_scroll_dir(s, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s, LV_SCROLLBAR_MODE_OFF);

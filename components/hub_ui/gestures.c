@@ -10,13 +10,13 @@
 
 #define POLL_MS         16
 #define EDGE_TOP        44          // where a swipe has to start
-#define EDGE_BOTTOM     28
-#define EDGE_SIDE       22
-#define DIST_VERTICAL   36          // how far it has to go
+#define EDGE_BOTTOM     44          // generous thumb zone above the bottom bezel
+#define EDGE_SIDE       24
+#define DIST_VERTICAL   32          // how far it has to go
 #define DIST_BACK       60
 #define BUBBLE          48
-#define HOLD_MS         280         // finger rests this long after swiping up: recent apps
-#define HOLD_MOVE       6
+#define HOLD_MS         220         // finger rests this long after swiping up: recent apps
+#define HOLD_MOVE       18          // tolerates natural thumb jitter while holding still
 
 typedef enum { EDGE_NONE, TOP, BOTTOM, LEFT, RIGHT } edge_t;
 
@@ -25,6 +25,7 @@ static lv_timer_t *timer;           // runs only while a finger that started at 
 static edge_t edge;
 static lv_point_t start;
 static lv_obj_t *bubble;            // arrow that follows the finger on a back swipe
+static lv_obj_t *up_hint;           // pill that rises with the finger on a bottom swipe
 static bool back_ready;
 static bool up_ready;               // swiped up far enough; letting go now means home
 static lv_point_t rest;             // where the finger rests, and since when
@@ -35,6 +36,17 @@ static void finish(void)
     edge = EDGE_NONE;
     lv_timer_pause(timer);
     lv_obj_add_flag(bubble, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(up_hint, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void up_hint_show(int lift, bool recents)
+{
+    int y = UI_SCREEN_H - 36 - LV_CLAMP(0, lift / 2, 76);
+    lv_obj_set_pos(up_hint, (UI_SCREEN_W - 156) / 2, y);
+    lv_obj_set_style_bg_color(up_hint, lv_color_hex(recents ? UI_COLOR_ACCENT : 0x0E2129), 0);
+    lv_label_set_text(lv_obj_get_child(up_hint, 0), recents ? LV_SYMBOL_LIST "  Recent apps" : LV_SYMBOL_UP "  Home (hold)");
+    lv_obj_remove_flag(up_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(up_hint);
 }
 
 static void back_swipe(int dist, int y)
@@ -98,8 +110,13 @@ static void poll(lv_timer_t *t)
             if (quick_panel_is_open()) {
                 finish();
                 quick_panel_close();
+            } else if (!recents_is_open()) {
+                up_hint_show(-dy, false);
             }
         } else if (up_ready) {
+            if (!recents_is_open()) {
+                up_hint_show(-dy, false);
+            }
             if (abs(p.x - rest.x) > HOLD_MOVE || abs(p.y - rest.y) > HOLD_MOVE) {
                 rest = p;
                 rest_since = lv_tick_get();
@@ -177,6 +194,19 @@ void gestures_create(void)
     lv_obj_set_style_text_color(arrow, lv_color_white(), 0);
     lv_obj_set_style_text_font(arrow, &ui_font_20, 0);
     lv_obj_center(arrow);
+
+    up_hint = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(up_hint);
+    lv_obj_set_size(up_hint, 156, 36);
+    lv_obj_set_style_radius(up_hint, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(up_hint, lv_color_hex(0x0E2129), 0);
+    lv_obj_set_style_bg_opa(up_hint, LV_OPA_90, 0);
+    lv_obj_remove_flag(up_hint, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(up_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *hl = lv_label_create(up_hint);
+    lv_obj_set_style_text_color(hl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(hl, &ui_font_14, 0);
+    lv_obj_center(hl);
 
     timer = lv_timer_create(poll, POLL_MS, NULL);
     lv_timer_pause(timer);

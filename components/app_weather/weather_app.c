@@ -286,8 +286,9 @@ static void weather_create(lv_obj_t *parent)
     button_create(top, "Change", location_clicked);
 
     // The icons are white and yellow, so they sit on sky blue
+    uint32_t sky_col = ui_night_is_enabled() ? 0x1B4B69 : COLOR_SKY;
     lv_obj_t *sky = ui_card_create(parent, NULL);
-    lv_obj_set_style_bg_color(sky, lv_color_hex(COLOR_SKY), 0);
+    lv_obj_set_style_bg_color(sky, lv_color_hex(sky_col), 0);
     lv_obj_set_style_bg_opa(sky, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(sky, 0, 0);
     lv_obj_set_style_pad_ver(sky, 8, 0);
@@ -316,7 +317,7 @@ static void weather_create(lv_obj_t *parent)
     for (int i = 0; i < WEATHER_FORECAST_DAYS; i++) {
         lv_obj_t *day = row_create(card);
         img_days[i] = icon_create(day, SMALL_ICON_SIZE);
-        lv_obj_set_style_bg_color(img_days[i], lv_color_hex(COLOR_SKY), 0);
+        lv_obj_set_style_bg_color(img_days[i], lv_color_hex(sky_col), 0);
         lv_obj_set_style_bg_opa(img_days[i], LV_OPA_COVER, 0);
         lv_obj_set_style_radius(img_days[i], 12, 0);
         lbl_days[i] = lv_label_create(day);

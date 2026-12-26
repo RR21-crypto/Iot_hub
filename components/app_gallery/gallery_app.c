@@ -470,7 +470,7 @@ static lv_obj_t *cell_create(lv_obj_t *grid, int index)
     lv_obj_t *icon = lv_label_create(cell);
     lv_label_set_text(icon, has_ext(g.names[index], ".gif") ? LV_SYMBOL_PLAY : LV_SYMBOL_IMAGE);
     lv_obj_set_style_text_font(icon, &ui_font_48, 0);
-    lv_obj_set_style_text_color(icon, lv_color_hex(0x8FA6AD), 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(ui_palette()->icon_off), 0);
     lv_obj_align(icon, LV_ALIGN_CENTER, 0, -8);
     lv_obj_t *name = lv_label_create(cell);
     lv_label_set_text(name, g.names[index]);

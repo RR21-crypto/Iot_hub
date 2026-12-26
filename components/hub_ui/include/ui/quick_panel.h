@@ -19,3 +19,5 @@ bool quick_panel_is_open(void);
  * @brief Update tiles and texts now (while open they also refresh every second)
  */
 void quick_panel_refresh(void);
+
+void quick_panel_apply_theme(void);

@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "miniz.h"
 #include "bsp/esp-bsp.h"
@@ -18,9 +19,8 @@ static const char *TAG = "ridge";
 #define N               480
 #define SHADOW          22      // how far a shadow reaches, px
 #define SHADOW_DROP     6
-#define SHADOW_OPA      0.20f
-#define RIM             0.95f
-#define VEIL            0.42f   // soft pages are lighter, so dark text is readable everywhere
+#define VEIL_DAWN       0.42f   // soft pages are lighter in dawn, darker in night, so text stays readable
+#define VEIL_NIGHT      0.40f
 #define SUN_X           0.5f    // direction to the light
 #define SUN_Y           (-0.866f)
 
@@ -33,15 +33,32 @@ struct ridge_page {
     uint8_t *out;               // RGB888, N x N
     layer_t near, blur;         // seen through the bent edge / through the middle of the glass
     int64_t t0;
+    bool night;
 };
 
-#define ASSET(name)                                                                 \
-    extern const uint8_t name##_start[] asm("_binary_dawn_" #name "_z_start");      \
-    extern const uint8_t name##_end[] asm("_binary_dawn_" #name "_z_end");
-ASSET(wall)
-ASSET(near)
-ASSET(mid)
-ASSET(far)
+static volatile bool night_look;
+
+#define ASSET(look, name)                                                                   \
+    extern const uint8_t look##_##name##_start[] asm("_binary_" #look "_" #name "_z_start");\
+    extern const uint8_t look##_##name##_end[] asm("_binary_" #look "_" #name "_z_end");
+ASSET(dawn, wall)
+ASSET(dawn, near)
+ASSET(dawn, mid)
+ASSET(dawn, far)
+ASSET(night, wall)
+ASSET(night, near)
+ASSET(night, mid)
+ASSET(night, far)
+
+void ridge_set_night(bool night)
+{
+    night_look = night;
+}
+
+bool ridge_is_night(void)
+{
+    return night_look;
+}
 
 static uint8_t *unpack(const uint8_t *start, const uint8_t *end, int size)
 {
@@ -101,15 +118,25 @@ ridge_page_t *ridge_page_begin(bool soft)
     if (!p) {
         return NULL;
     }
+    bool night = night_look;
+    p->night = night;
     p->t0 = esp_timer_get_time();
+    const uint8_t *w_s = night ? night_wall_start : dawn_wall_start;
+    const uint8_t *w_e = night ? night_wall_end : dawn_wall_end;
+    const uint8_t *n_s = night ? night_near_start : dawn_near_start;
+    const uint8_t *n_e = night ? night_near_end : dawn_near_end;
+    const uint8_t *m_s = night ? night_mid_start : dawn_mid_start;
+    const uint8_t *m_e = night ? night_mid_end : dawn_mid_end;
+    const uint8_t *f_s = night ? night_far_start : dawn_far_start;
+    const uint8_t *f_e = night ? night_far_end : dawn_far_end;
     if (soft) {
-        p->near = (layer_t) { unpack(mid_start, mid_end, 240), 240 };
-        p->blur = (layer_t) { unpack(far_start, far_end, 120), 120 };
+        p->near = (layer_t) { unpack(m_s, m_e, 240), 240 };
+        p->blur = (layer_t) { unpack(f_s, f_e, 120), 120 };
         p->out = heap_caps_malloc(N * N * 3, MALLOC_CAP_SPIRAM);
     } else {
-        p->near = (layer_t) { unpack(near_start, near_end, 240), 240 };
-        p->blur = (layer_t) { unpack(mid_start, mid_end, 240), 240 };
-        p->out = unpack(wall_start, wall_end, N);
+        p->near = (layer_t) { unpack(n_s, n_e, 240), 240 };
+        p->blur = (layer_t) { unpack(m_s, m_e, 240), 240 };
+        p->out = unpack(w_s, w_e, N);
     }
     if (!p->near.px || !p->blur.px || !p->out) {
         ESP_LOGE(TAG, "no memory for a page");
@@ -118,12 +145,14 @@ ridge_page_t *ridge_page_begin(bool soft)
     }
     if (soft) {
         float rgb[3];
+        const float veil = night ? VEIL_NIGHT : VEIL_DAWN;
+        const float target[3] = { night ? 16.0f : 244.0f, night ? 28.0f : 244.0f, night ? 34.0f : 244.0f };
         uint8_t *o = p->out;
         for (int y = 0; y < N; y++) {
             for (int x = 0; x < N; x++, o += 3) {
                 sample(&p->near, x, y, rgb);
                 for (int c = 0; c < 3; c++) {
-                    o[c] = (uint8_t)(rgb[c] * (1 - VEIL) + 244 * VEIL + 0.5f);
+                    o[c] = (uint8_t)(rgb[c] * (1 - veil) + target[c] * veil + 0.5f);
                 }
             }
         }
@@ -165,20 +194,39 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
         uint32_t color;
         float opa;
         float depth;        // width of the bent edge
-    } styles[] = {
-        [RIDGE_PLATE] = { 0xF7FBFB, 0.60f, 15 },
-        [RIDGE_PILL]  = { 0xFFFFFF, 0.50f, 10 },
-        [RIDGE_DOCK]  = { 0xF4FAFA, 0.34f, 15 },
-        [RIDGE_APP]   = { 0,        0.86f, 8 },
+    } styles[2][4] = {
+        [0] = {
+            [RIDGE_PLATE] = { 0xF7FBFB, 0.60f, 15 },
+            [RIDGE_PILL]  = { 0xFFFFFF, 0.50f, 10 },
+            [RIDGE_DOCK]  = { 0xF4FAFA, 0.34f, 15 },
+            [RIDGE_APP]   = { 0,        0.86f, 8 },
+        },
+        [1] = {
+            [RIDGE_PLATE] = { 0x1A2A33, 0.62f, 15 },
+            [RIDGE_PILL]  = { 0x2A3D47, 0.55f, 10 },
+            [RIDGE_DOCK]  = { 0x8FA8B2, 0.16f, 15 },
+            [RIDGE_APP]   = { 0,        0.84f, 8 },
+        },
     };
-    uint32_t hex = type == RIDGE_APP ? tint : styles[type].color;
-    const float col[3] = { hex >> 16 & 255, hex >> 8 & 255, hex & 255 };
-    const float opa = styles[type].opa, depth = styles[type].depth;
+    const int mode = p->night ? 1 : 0;
+    const float shadow_opa = p->night ? 0.38f : 0.20f;
+    const float rim_k = p->night ? 0.55f : 0.95f;
+    uint32_t hex = type == RIDGE_APP ? tint : styles[mode][type].color;
+    float col[3] = { hex >> 16 & 255, hex >> 8 & 255, hex & 255 };
+    if (p->night && type == RIDGE_APP) {
+        for (int c = 0; c < 3; c++) {
+            col[c] = col[c] * 0.86f + 10.0f;
+        }
+    }
+    const float opa = styles[mode][type].opa, depth = styles[mode][type].depth;
     int half = LV_MIN(w, h) / 2;
     bool pill = radius >= half - 1;
     float r = pill ? half : LV_MIN(radius * 1.22f, half), e = pill ? 2 : 2.7f;
 
     for (int j = LV_MAX(0, y - SHADOW); j < LV_MIN(N, y + h + SHADOW + SHADOW_DROP); j++) {
+        if ((j & 31) == 0) {
+            vTaskDelay(1);      // keep IDLE and LVGL responsive during background bakes
+        }
         for (int i = LV_MAX(0, x - SHADOW); i < LV_MIN(N, x + w + SHADOW); i++) {
             uint8_t *o = p->out + (j * N + i) * 3;
             float nx, ny, v[3];
@@ -188,7 +236,7 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
                 float ux, uy;
                 float s = edge(i + 0.5f, j + 0.5f - SHADOW_DROP, x, y, w, h, r, e, &ux, &uy);
                 float k = clamp01(1 - s / 20);
-                float dark = 1 - SHADOW_OPA * k * k;
+                float dark = 1 - shadow_opa * k * k;
                 for (int c = 0; c < 3; c++) {
                     o[c] = (uint8_t)(o[c] * dark + 0.5f);
                 }
@@ -209,10 +257,10 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
             float line = clamp01(1 - fabsf(d + 0.9f) / 1.05f);
             float rim = 0;
             if (line > 0) {
-                rim = line * RIM * (0.16f + 0.84f * powf(LV_MAX(0, light), 1.4f) + 0.42f * powf(LV_MAX(0, -light), 2.5f));
+                rim = line * rim_k * (0.16f + 0.84f * powf(LV_MAX(0, light), 1.4f) + 0.42f * powf(LV_MAX(0, -light), 2.5f));
                 rim = LV_MIN(1, rim);
             }
-            float inner = t * t * t * (light > 0 ? 0.20f : 0.10f) * light * RIM;
+            float inner = t * t * t * (light > 0 ? 0.20f : 0.10f) * light * rim_k;
             float sharp[3], mix = t * t * 0.7f, a = opa * (1 - t * t * 0.28f);
             sample(&p->blur, i - nx * bend, j - ny * bend, v);
             sample(&p->near, i - nx * bend, j - ny * bend, sharp);
@@ -280,6 +328,9 @@ lv_image_dsc_t *ridge_page_finish(ridge_page_t *p)
         return NULL;
     }
     for (int y = 0; y < N; y++) {
+        if ((y & 63) == 0) {
+            vTaskDelay(1);
+        }
         dither_row(p->out + y * N * 3, px + y * N, y);
     }
     img->header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -307,27 +358,37 @@ typedef struct {
     void (*done)(lv_image_dsc_t *img);
 } job_t;
 
-static void draw_task(void *arg)
+static QueueHandle_t draw_queue;
+
+// Single serialized worker: keeps peak PSRAM to one page (~1.5 MB) and never starves IDLE/LVGL
+static void draw_worker(void *arg)
 {
-    job_t job = *(job_t *)arg;
-    free(arg);
-    lv_image_dsc_t *img = job.draw();
-    bsp_display_lock(0);
-    job.done(img);
-    bsp_display_unlock();
-    vTaskDeleteWithCaps(NULL);
+    job_t job;
+    while (xQueueReceive(draw_queue, &job, portMAX_DELAY) == pdTRUE) {
+        lv_image_dsc_t *img = job.draw();
+        bsp_display_lock(0);
+        job.done(img);
+        bsp_display_unlock();
+    }
 }
 
 void ridge_draw_async(lv_image_dsc_t *(*draw)(void), void (*done)(lv_image_dsc_t *img))
 {
-    job_t *job = malloc(sizeof(*job));
-    if (job) {
-        *job = (job_t) { draw, done };
-        // PSRAM stack: this task never writes flash
-        if (xTaskCreateWithCaps(draw_task, "ridge", 8192, job, 1, NULL, MALLOC_CAP_SPIRAM) == pdPASS) {
+    if (!draw_queue) {
+        draw_queue = xQueueCreate(8, sizeof(job_t));
+        if (!draw_queue || xTaskCreateWithCaps(draw_worker, "ridge", 8192, NULL, 1, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
+            ESP_LOGE(TAG, "no memory for the drawing worker");
+            if (draw_queue) {
+                vQueueDelete(draw_queue);
+                draw_queue = NULL;
+            }
+            done(NULL);
             return;
         }
     }
-    free(job);
-    ESP_LOGE(TAG, "no memory for the drawing task");
+    job_t job = { draw, done };
+    if (xQueueSend(draw_queue, &job, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "drawing queue full");
+        done(NULL);
+    }
 }

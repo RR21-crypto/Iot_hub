@@ -7,11 +7,10 @@
 #include "ui/ui_common.h"
 #include "ui/statusbar.h"
 
-#define COLOR_ICON_OFF  0x8FA6AD
-
 static lv_obj_t *lbl_date;
 static lv_obj_t *lbl_wifi;
 static lv_obj_t *lbl_bt;
+static bool wifi_on, bt_on, bt_conn;
 
 static lv_obj_t *icon_create(lv_obj_t *bar, const char *symbol, int x)
 {
@@ -57,11 +56,27 @@ void statusbar_set_time(const struct tm *now)
 
 void statusbar_set_wifi(bool connected)
 {
-    lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(connected ? UI_COLOR_TEXT : COLOR_ICON_OFF), 0);
+    wifi_on = connected;
+    if (lbl_wifi) {
+        lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(connected ? UI_COLOR_TEXT : ui_palette()->icon_off), 0);
+    }
 }
 
 void statusbar_set_bt(bool enabled, bool connected)
 {
-    uint32_t color = connected ? UI_COLOR_ACCENT : enabled ? UI_COLOR_TEXT : COLOR_ICON_OFF;
-    lv_obj_set_style_text_color(lbl_bt, lv_color_hex(color), 0);
+    bt_on = enabled;
+    bt_conn = connected;
+    if (lbl_bt) {
+        uint32_t color = connected ? UI_COLOR_ACCENT : enabled ? UI_COLOR_TEXT : ui_palette()->icon_off;
+        lv_obj_set_style_text_color(lbl_bt, lv_color_hex(color), 0);
+    }
+}
+
+void statusbar_apply_theme(void)
+{
+    if (lbl_date) {
+        lv_obj_set_style_text_color(lbl_date, lv_color_hex(UI_COLOR_TEXT), 0);
+    }
+    statusbar_set_wifi(wifi_on);
+    statusbar_set_bt(bt_on, bt_conn);
 }

@@ -2,9 +2,9 @@
 
 Usage: python tools/make_ridge_assets.py        (Python + Pillow)
 
-Writes components/hub_ui/ridge/dawn_{wall,near,mid,far}.z: RGB888, each row stored as the difference to
-the row above, then zlib. "wall" is 480x480; the others are blurred copies for the glass (240x240,
-240x240, 120x120). ridge.c unpacks them and draws the glass.
+Writes components/hub_ui/ridge/{dawn,night}_{wall,near,mid,far}.z: RGB888, each row stored as the
+difference to the row above, then zlib. "wall" is 480x480; the others are blurred copies for the
+glass (240x240, 240x240, 120x120). ridge.c unpacks them and draws the glass.
 Writes components/app_*/icon_*.bin: 58x58 ARGB8888 (LVGL byte order B, G, R, A).
 """
 import math
@@ -20,6 +20,12 @@ DAWN = {
     "glow": ("ffcd8c", .62),
     "sun": ("fffaf0", 19, 312, 258),
     "ridges": ["b4cbd0", "98b8c1", "6d98a4", "3f6d7a", "234b58"],
+}
+NIGHT = {
+    "sky": [(0, "0b1721"), (.35, "142b38"), (.56, "33505b"), (.64, "5d5f5e"), (1, "5d5f5e")],
+    "glow": ("ffbe8c", .13),
+    "sun": ("e9eee9", 11, 312, 170),
+    "ridges": ["223d49", "1a313c", "13262f", "0c1a21", "071116"],
 }
 BASE = [330, 344, 374, 404, 440]
 
@@ -181,9 +187,10 @@ def icons():
 
 
 if __name__ == "__main__":
-    wall = wallpaper(DAWN)
-    pack(wall, "dawn_wall")
-    pack(blur(wall, 3).resize((240, 240), Image.BOX), "dawn_near")
-    pack(blur(wall, 11).resize((240, 240), Image.BOX), "dawn_mid")
-    pack(blur(wall, 24).resize((120, 120), Image.BOX), "dawn_far")
+    for prefix, look in (("dawn", DAWN), ("night", NIGHT)):
+        wall = wallpaper(look)
+        pack(wall, f"{prefix}_wall")
+        pack(blur(wall, 3).resize((240, 240), Image.BOX), f"{prefix}_near")
+        pack(blur(wall, 11).resize((240, 240), Image.BOX), f"{prefix}_mid")
+        pack(blur(wall, 24).resize((120, 120), Image.BOX), f"{prefix}_far")
     icons()

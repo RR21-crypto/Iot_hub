@@ -200,6 +200,23 @@ static void cmd_say(const char *args)
     printf("@@ok\n");
 }
 
+static void cmd_look(const char *args)
+{
+    ui_look_mode_t mode = UI_LOOK_DAY;
+    if (strcasecmp(args, "night") == 0) {
+        mode = UI_LOOK_NIGHT;
+    } else if (strcasecmp(args, "auto") == 0) {
+        mode = UI_LOOK_AUTO;
+    } else if (strcasecmp(args, "day") != 0) {
+        printf("@@err usage: look day|night|auto\n");
+        return;
+    }
+    bsp_display_lock(0);
+    ui_look_mode_set(mode);
+    bsp_display_unlock();
+    printf("@@ok\n");
+}
+
 /* "frames on" ... "frames off": how long LVGL needed for each redraw, and the time from one
  * redraw to the next while something was moving. */
 #define FRAMES_MAX  1500
@@ -287,6 +304,7 @@ static void cmd_frames(const char *args)
 
 static const console_cmd_t builtin[] = {
     { "say",   cmd_say },
+    { "look",  cmd_look },
     { "frames", cmd_frames },
     { "help",  cmd_help },
     { "tap",   cmd_tap },

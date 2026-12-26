@@ -13,9 +13,6 @@
 #define CAPS        LV_SYMBOL_EJECT         // looks like the caps lock sign
 #define DEL         LV_SYMBOL_BACKSPACE
 #define SPACE       " "
-#define COLOR_BOARD 0xD5DFE0
-#define COLOR_FN    0xB9C8CB
-#define COLOR_PRESSED 0xA9DCEB
 #define JUMP        30              // farther between two samples: another finger, not a slide
 
 enum { LOWER, UPPER, SYMBOLS, MORE, PAGES };
@@ -282,7 +279,7 @@ static void draw_key(lv_event_t *e)
     const char *t = lv_buttonmatrix_get_button_text(lv_event_get_target_obj(e), base->id1);
     lv_draw_fill_dsc_t *fill = lv_draw_task_get_fill_dsc(task);
     if (fill && (int)base->id1 == k->key) {
-        fill->color = lv_color_hex(COLOR_PRESSED);
+        fill->color = lv_color_hex(ui_palette()->kb_pressed);
         return;
     }
     if (!t || strcmp(t, k->enter) != 0) {
@@ -316,7 +313,8 @@ lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const char *e
     lv_obj_remove_style_all(kb);
     lv_obj_set_size(kb, UI_SCREEN_W, UI_KEYBOARD_H);
     lv_obj_remove_flag(kb, LV_OBJ_FLAG_CLICK_FOCUSABLE);    // the text keeps its cursor
-    lv_obj_set_style_bg_color(kb, lv_color_hex(COLOR_BOARD), 0);
+    const ui_palette_t *pal = ui_palette();
+    lv_obj_set_style_bg_color(kb, lv_color_hex(pal->kb_board), 0);
     lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_hor(kb, 4, 0);
     lv_obj_set_style_pad_top(kb, 8, 0);
@@ -325,11 +323,11 @@ lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const char *e
     lv_obj_set_style_pad_column(kb, 6, 0);
 
     lv_obj_set_style_radius(kb, 9, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(kb, lv_color_white(), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(pal->kb_key), LV_PART_ITEMS);
     lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, LV_PART_ITEMS);
-    lv_obj_set_style_text_color(kb, lv_color_hex(UI_COLOR_TEXT), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(kb, lv_color_hex(pal->text), LV_PART_ITEMS);
     lv_obj_set_style_text_font(kb, &ui_font_24, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(kb, lv_color_hex(COLOR_FN), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(pal->kb_fn), LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_style_text_font(kb, &ui_font_20, LV_PART_ITEMS | LV_STATE_CHECKED);
 
     lv_obj_add_flag(kb, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);

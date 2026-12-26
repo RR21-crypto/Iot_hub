@@ -62,14 +62,29 @@ static void set_hidden(lv_obj_t *obj, bool hidden)
     }
 }
 
+static void style_pill(void)
+{
+    if (!pill) {
+        return;
+    }
+    bool night = ui_night_is_enabled();
+    if (is_open) {
+        lv_obj_set_style_bg_color(pill, lv_color_hex(night ? 0x1D3340 : COLOR_OPEN), 0);
+        lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+    } else {
+        lv_obj_set_style_bg_color(pill, night ? lv_color_hex(0x2A3D47) : lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(pill, night ? LV_OPA_70 : LV_OPA_50, 0);
+    }
+    lv_obj_set_style_text_color(clock_lbl, lv_color_hex(UI_COLOR_TEXT), 0);
+}
+
 static void set_open(bool open)
 {
     if (open == is_open) {
         return;
     }
     is_open = open;
-    lv_obj_set_style_bg_color(pill, open ? lv_color_hex(COLOR_OPEN) : lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(pill, open ? LV_OPA_COVER : LV_OPA_50, 0);
+    style_pill();
     set_hidden(clock_lbl, open);
     set_hidden(icon_lbl, !open);
     set_hidden(text_lbl, !open);
@@ -79,6 +94,11 @@ static void set_open(bool open)
     } else {
         lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);    // taps reach the status bar
     }
+}
+
+void island_apply_theme(void)
+{
+    style_pill();
 }
 
 static void show(const char *icon, const char *text)
@@ -192,5 +212,6 @@ void island_create(void)
     lv_obj_set_style_text_font(text_lbl, &ui_font_16, 0);
     lv_obj_set_style_text_color(text_lbl, lv_color_white(), 0);
     lv_obj_add_flag(text_lbl, LV_OBJ_FLAG_HIDDEN);
+    style_pill();
     island_set_time(NULL);
 }

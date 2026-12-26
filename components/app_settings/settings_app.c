@@ -19,6 +19,7 @@
 #include "services/wifi_svc.h"
 #include "ui/keyboard.h"
 #include "ui/motion.h"
+#include "ui/recents.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
 
@@ -120,6 +121,7 @@ static void update_ota(void)
 
 static void dialog_close(void)
 {
+    recents_set_private(false);
     if (dialog) {
         lv_obj_delete(dialog);
         dialog = NULL;
@@ -147,6 +149,7 @@ static void cancel_clicked(lv_event_t *e)
 
 static void password_dialog_open(void)
 {
+    recents_set_private(true);
     // Full-screen panel over the app (under the status bar)
     dialog = lv_obj_create(lv_obj_get_screen(root));
     lv_obj_set_size(dialog, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H);
@@ -214,7 +217,7 @@ static void show_scan_results(void)
         lv_label_set_text(icon, LV_SYMBOL_WIFI);
         lv_obj_align(icon, LV_ALIGN_LEFT_MID, 18, 0);
         // Weak networks have a pale icon
-        lv_obj_set_style_text_color(icon, lv_color_hex(aps[i].rssi > -70 ? UI_COLOR_ACCENT : 0x8FA6AD), 0);
+        lv_obj_set_style_text_color(icon, lv_color_hex(aps[i].rssi > -70 ? UI_COLOR_ACCENT : ui_palette()->icon_off), 0);
         lv_obj_t *name = lv_label_create(item);
         lv_label_set_text(name, aps[i].ssid);
         lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
@@ -287,11 +290,54 @@ static void switch_create(const char *name, const char *hint, bool on, lv_event_
     lv_label_set_text(lbl, hint);
 }
 
+static void display_page(void);
+
+static void rebuild_display_async(void *unused)
+{
+    if (page == PAGE_DISPLAY && root) {
+        lv_obj_clean(root);
+        display_page();
+    }
+}
+
+static void look_mode_clicked(lv_event_t *e)
+{
+    ui_look_mode_t mode = (ui_look_mode_t)(uintptr_t)lv_event_get_user_data(e);
+    ui_look_mode_set(mode);
+    lv_async_call(rebuild_display_async, NULL);
+}
+
 static void display_page(void)
 {
+    // Appearance: Day / Night / Auto (18:00 - 06:00)
+    lv_obj_t *card = ui_card_create(root, NULL);
+    lv_label_set_text(lv_label_create(card), "Appearance");
+    lv_obj_t *row = row_create(card);
+    lv_obj_set_style_pad_column(row, 8, 0);
+    static const char *const labels[] = { "Day", "Night", "Auto" };
+    ui_look_mode_t cur = ui_look_mode_get();
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *btn = lv_button_create(row);
+        lv_obj_set_height(btn, 40);
+        lv_obj_set_flex_grow(btn, 1);
+        lv_obj_set_style_radius(btn, 14, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        bool active = (int)cur == i;
+        lv_obj_set_style_bg_color(btn, lv_color_hex(active ? UI_COLOR_ACCENT : UI_COLOR_TRACK), 0);
+        lv_obj_set_style_text_color(btn, active ? lv_color_white() : lv_color_hex(UI_COLOR_TEXT), 0);
+        lv_obj_add_event_cb(btn, look_mode_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_t *lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, labels[i]);
+        lv_obj_set_style_text_font(lbl, &ui_font_16, 0);
+        lv_obj_center(lbl);
+    }
+    lv_obj_t *hint = info_label_create(card);
+    lv_obj_set_style_text_font(hint, &ui_font_14, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    lv_label_set_text(hint, "Auto uses Night look from 18:00 to 06:00.");
+
     switch_create("Sound", "Beeps, for example when a timer is done.", ui_sound_is_enabled(), sound_changed);
-    switch_create("Show FPS / CPU", "Bottom left: frames per second and CPU load of the UI. "
-                  "It only counts frames where something changed on screen.", ui_perf_monitor_get(), fps_changed);
+    switch_create("Show FPS / CPU", "Bottom left: frames per second and CPU load.", ui_perf_monitor_get(), fps_changed);
 }
 
 /* ---------- update ---------- */
@@ -391,12 +437,16 @@ static void update_menu(void)
     wifi_svc_get_status(&st);
     sd_status_t sd;
     sd_svc_get_status(&sd);
+    ui_look_mode_t lm = ui_look_mode_get();
+    const char *disp_text = lm == UI_LOOK_NIGHT ? (ui_sound_is_enabled() ? "Night, sound" : "Night, muted")
+                          : lm == UI_LOOK_AUTO  ? (ui_sound_is_enabled() ? "Auto, sound" : "Auto, muted")
+                                                : (ui_sound_is_enabled() ? "Sound on" : "Muted");
     const char *text[PAGE_COUNT] = {
         [PAGE_WIFI] = st.state == WIFI_SVC_CONNECTED ? st.ssid
                       : st.state == WIFI_SVC_OFF     ? "Off"
                       : st.state == WIFI_SVC_NOT_SET ? "Not connected"
                                                      : "Connecting...",
-        [PAGE_DISPLAY] = ui_sound_is_enabled() ? "Sound on" : "Muted",
+        [PAGE_DISPLAY] = disp_text,
         [PAGE_UPDATE] = esp_app_get_description()->version,
         [PAGE_STORAGE] = sd.state == SD_STATE_MOUNTED ? "MicroSD ready" : "No MicroSD",
         [PAGE_SYSTEM] = "Memory, I2C",
@@ -477,12 +527,35 @@ static void settings_create(lv_obj_t *parent)
     dialog = NULL;
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 8, 0);
+    const char *topic = ui_settings_take_page();
+    if (topic) {
+        page_t target = PAGE_MENU;
+        if (lv_strcmp(topic, "wifi") == 0) {
+            target = PAGE_WIFI;
+        } else if (lv_strcmp(topic, "display") == 0) {
+            target = PAGE_DISPLAY;
+        } else if (lv_strcmp(topic, "storage") == 0) {
+            target = PAGE_STORAGE;
+        } else if (lv_strcmp(topic, "update") == 0) {
+            target = PAGE_UPDATE;
+        } else if (lv_strcmp(topic, "system") == 0) {
+            target = PAGE_SYSTEM;
+        }
+        if (target != PAGE_MENU) {
+            page = target;
+            ui_app_title_set(root, pages[page].name);
+            pages[page].build();
+            return;
+        }
+    }
     show_menu();
 }
 
 static void settings_destroy(void)
 {
+    recents_set_private(false);
     lv_async_call_cancel(dialog_close_async, NULL);
+    lv_async_call_cancel(rebuild_display_async, NULL);
     for (int i = 0; i < PAGE_COUNT; i++) {
         lv_async_call_cancel(show_page, (void *)(uintptr_t)i);
     }

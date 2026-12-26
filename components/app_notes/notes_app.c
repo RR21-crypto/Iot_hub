@@ -42,14 +42,16 @@ static void open_clicked(lv_event_t *e)
 
 static void card_create(lv_obj_t *wall, const note_info_t *note)
 {
-    static const uint32_t colors[] = { 0xFFF0B8, 0xCFEBDA, 0xCFE4F5, 0xF9D8CC, 0xE2D9F3 };
+    static const uint32_t dawn_colors[]  = { 0xFFF0B8, 0xCFEBDA, 0xCFE4F5, 0xF9D8CC, 0xE2D9F3 };
+    static const uint32_t night_colors[] = { 0x3B321C, 0x1B3629, 0x1C303F, 0x3C251F, 0x2E263E };
+    const uint32_t *colors = ui_night_is_enabled() ? night_colors : dawn_colors;
     lv_obj_t *card = lv_obj_create(wall);
     lv_obj_remove_style_all(card);
     lv_obj_set_size(card, CARD_W, CARD_H);
     lv_obj_set_style_radius(card, 20, 0);
     lv_obj_set_style_bg_color(card, lv_color_hex(colors[note->id % 5]), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(card, lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(card, lv_color_hex(UI_COLOR_TRACK), LV_STATE_PRESSED);
     lv_obj_set_style_pad_all(card, 14, 0);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(card, open_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)note->id);
@@ -166,7 +168,8 @@ static void show_editor(void *unused)
     lv_obj_set_style_border_width(n.textarea, 0, 0);
     lv_obj_set_style_pad_hor(n.textarea, 20, 0);
     lv_obj_set_style_pad_ver(n.textarea, 12, 0);
-    lv_obj_set_style_bg_color(n.textarea, lv_color_hex(0xFAFCFB), 0);
+    lv_obj_set_style_bg_color(n.textarea, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(n.textarea, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_textarea_set_max_length(n.textarea, NOTES_MAX_LEN - 1);
     lv_textarea_set_placeholder_text(n.textarea, "The first line becomes the title...");
     if (n.id && notes_store_load(n.id, text_buf, sizeof(text_buf)) == ESP_OK) {

@@ -71,7 +71,11 @@ static void switch_end(bool opened)
 static void on_tick(void)
 {
     struct tm now;
-    statusbar_set_time(time_svc_now(&now) ? &now : NULL);
+    bool has_time = time_svc_now(&now);
+    statusbar_set_time(has_time ? &now : NULL);
+    if (has_time) {
+        ui_look_auto_tick(now.tm_hour);
+    }
     ota_health_tick(unlock_display, lock_display);
 }
 

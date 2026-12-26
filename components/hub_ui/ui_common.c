@@ -1,13 +1,100 @@
 /*
  * Shared look and building blocks for all screens.
  */
+#include "esp_log.h"
+#include "nvs.h"
 #include "bsp/esp-bsp.h"
 #include "ui/island.h"
+#include "ui/launcher.h"
+#include "ui/quick_panel.h"
+#include "ui/recents.h"
 #include "ui/ridge.h"
+#include "ui/statusbar.h"
 #include "ui/ui_common.h"
 
+#define NVS_NAMESPACE   "ui"
+#define NVS_KEY_NIGHT   "night"
+
+static const char *TAG = "ui_common";
+
+static const ui_palette_t palettes[2] = {
+    [0] = {     // Dawn
+        .bg           = 0xDFE7E6,
+        .surface      = 0xF1F5F4,
+        .track        = 0xCDD9DA,
+        .accent       = 0x0B5F78,
+        .text         = 0x0E2129,
+        .text_dim     = 0x2B434C,
+        .icon_off     = 0x8FA6AD,
+        .glass_bg     = 0xF7FBFB,
+        .glass_border = 0xFFFFFF,
+        .kb_board     = 0xD5DFE0,
+        .kb_key       = 0xFFFFFF,
+        .kb_fn        = 0xB9C8CB,
+        .kb_pressed   = 0xA9DCEB,
+        .editor_bg    = 0xFAFCFB,
+    },
+    [1] = {     // Night
+        .bg           = 0x0F1C23,
+        .surface      = 0x1A2B34,
+        .track        = 0x283D47,
+        .accent       = 0x1E82A6,
+        .text         = 0xEAF2F4,
+        .text_dim     = 0x9BB1BA,
+        .icon_off     = 0x566E78,
+        .glass_bg     = 0x182831,
+        .glass_border = 0x627D89,
+        .kb_board     = 0x111E26,
+        .kb_key       = 0x22343F,
+        .kb_fn        = 0x17252D,
+        .kb_pressed   = 0x2D6D86,
+        .editor_bg    = 0x14222B,
+    },
+};
+
+static bool night_mode;
+static ui_look_mode_t look_mode = UI_LOOK_DAY;
+static int last_hour = -1;
+static char pending_settings_page[16];
 static bool perf_shown;
 static lv_image_dsc_t *soft_wall;       // blurred wallpaper behind every app
+static bool soft_busy;
+static bool soft_dirty;
+
+const ui_palette_t *ui_palette(void)
+{
+    return &palettes[night_mode ? 1 : 0];
+}
+
+bool ui_night_is_enabled(void)
+{
+    return night_mode;
+}
+
+ui_look_mode_t ui_look_mode_get(void)
+{
+    return look_mode;
+}
+
+void ui_settings_request_page(const char *topic)
+{
+    if (topic && topic[0]) {
+        lv_snprintf(pending_settings_page, sizeof(pending_settings_page), "%s", topic);
+    } else {
+        pending_settings_page[0] = '\0';
+    }
+}
+
+const char *ui_settings_take_page(void)
+{
+    static char out[16];
+    if (!pending_settings_page[0]) {
+        return NULL;
+    }
+    lv_snprintf(out, sizeof(out), "%s", pending_settings_page);
+    pending_settings_page[0] = '\0';
+    return out;
+}
 
 static lv_image_dsc_t *draw_soft_wall(void)
 {
@@ -16,18 +103,142 @@ static lv_image_dsc_t *draw_soft_wall(void)
 
 static void soft_wall_ready(lv_image_dsc_t *img)
 {
+    soft_busy = false;
+    if (soft_dirty) {
+        ridge_image_free(img);
+        soft_dirty = false;
+        soft_busy = true;
+        ridge_draw_async(draw_soft_wall, soft_wall_ready);
+        return;
+    }
+    if (!img) {
+        return;
+    }
+    lv_image_dsc_t *old = soft_wall;
     soft_wall = img;
+    lv_obj_t *act = lv_screen_active();
+    if (act && act != launcher_screen()) {
+        lv_obj_set_style_bg_image_src(act, soft_wall, 0);
+    }
+    recents_apply_theme();
+    ridge_image_free(old);
+}
+
+static void soft_wall_request(void)
+{
+    if (soft_busy) {
+        soft_dirty = true;
+    } else {
+        soft_busy = true;
+        ridge_draw_async(draw_soft_wall, soft_wall_ready);
+    }
+}
+
+static void apply_lvgl_theme(void)
+{
+    lv_display_t *disp = lv_display_get_default();
+    lv_theme_t *theme = lv_theme_default_init(disp, lv_color_hex(UI_COLOR_ACCENT), lv_color_hex(0xB8643C),
+                                              night_mode, &ui_font_20);
+    lv_display_set_theme(disp, theme);
+    lv_obj_set_style_text_color(lv_layer_top(), lv_color_hex(UI_COLOR_TEXT), 0);
 }
 
 void ui_common_init(void)
 {
-    lv_display_t *disp = lv_display_get_default();
-    lv_theme_t *theme = lv_theme_default_init(disp, lv_color_hex(UI_COLOR_ACCENT), lv_color_hex(0xB8643C),
-                                              false, &ui_font_20);
-    lv_display_set_theme(disp, theme);
-    lv_obj_set_style_text_color(lv_layer_top(), lv_color_hex(UI_COLOR_TEXT), 0);
-    ridge_draw_async(draw_soft_wall, soft_wall_ready);
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
+        uint8_t saved = UI_LOOK_DAY;
+        nvs_get_u8(nvs, NVS_KEY_NIGHT, &saved);
+        if (saved <= UI_LOOK_AUTO) {
+            look_mode = (ui_look_mode_t)saved;
+        }
+        nvs_close(nvs);
+    }
+    night_mode = (look_mode == UI_LOOK_NIGHT);
+    ridge_set_night(night_mode);
+    apply_lvgl_theme();
+    soft_wall_request();
     ui_perf_monitor_set(false);     // LVGL shows it by default when enabled in menuconfig
+}
+
+void ui_screen_apply_theme(lv_obj_t *scr)
+{
+    if (!scr) {
+        return;
+    }
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COLOR_BG), 0);
+    lv_obj_set_style_text_color(scr, lv_color_hex(UI_COLOR_TEXT), 0);
+    if (scr != launcher_screen() && soft_wall) {
+        lv_obj_set_style_bg_image_src(scr, soft_wall, 0);
+    }
+}
+
+static void apply_night_state(bool on)
+{
+    if (night_mode == on) {
+        return;
+    }
+    night_mode = on;
+    ridge_set_night(on);
+    apply_lvgl_theme();
+    statusbar_apply_theme();
+    island_apply_theme();
+    quick_panel_apply_theme();
+    launcher_apply_theme();
+    recents_apply_theme();
+    lv_obj_t *act = lv_screen_active();
+    if (act && act != launcher_screen()) {
+        lv_obj_set_style_bg_color(act, lv_color_hex(UI_COLOR_BG), 0);
+        lv_obj_set_style_text_color(act, lv_color_hex(UI_COLOR_TEXT), 0);
+        lv_obj_set_style_bg_image_src(act, NULL, 0);    // hide old look while the new wallpaper draws
+    }
+    soft_wall_request();
+}
+
+static bool hour_is_night(int hour)
+{
+    return hour >= 18 || hour < 6;
+}
+
+void ui_look_mode_set(ui_look_mode_t mode)
+{
+    if (mode > UI_LOOK_AUTO) {
+        mode = UI_LOOK_DAY;
+    }
+    look_mode = mode;
+
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, NVS_KEY_NIGHT, (uint8_t)mode);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "look mode not saved: %s", esp_err_to_name(err));
+    }
+
+    bool want_night = (mode == UI_LOOK_NIGHT) || (mode == UI_LOOK_AUTO && last_hour >= 0 && hour_is_night(last_hour));
+    apply_night_state(want_night);
+    quick_panel_refresh();
+}
+
+void ui_night_set_enabled(bool on)
+{
+    ui_look_mode_set(on ? UI_LOOK_NIGHT : UI_LOOK_DAY);
+}
+
+void ui_look_auto_tick(int hour)
+{
+    if (hour < 0 || hour > 23) {
+        return;
+    }
+    last_hour = hour;
+    if (look_mode == UI_LOOK_AUTO) {
+        apply_night_state(hour_is_night(hour));
+    }
 }
 
 lv_obj_t *ui_digits_create(lv_obj_t *parent, const lv_font_t *font)
@@ -196,11 +407,12 @@ lv_obj_t *ui_error_screen_create(const char *msg)
 
 void ui_glass_style(lv_obj_t *obj)
 {
-    lv_obj_set_style_bg_color(obj, lv_color_hex(0xF7FBFB), 0);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_60, 0);
+    const ui_palette_t *p = ui_palette();
+    lv_obj_set_style_bg_color(obj, lv_color_hex(p->glass_bg), 0);
+    lv_obj_set_style_bg_opa(obj, night_mode ? LV_OPA_70 : LV_OPA_60, 0);
     lv_obj_set_style_border_width(obj, 1, 0);
-    lv_obj_set_style_border_color(obj, lv_color_white(), 0);
-    lv_obj_set_style_border_opa(obj, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(obj, lv_color_hex(p->glass_border), 0);
+    lv_obj_set_style_border_opa(obj, night_mode ? LV_OPA_50 : LV_OPA_80, 0);
     lv_obj_set_style_radius(obj, 24, 0);
 }
 

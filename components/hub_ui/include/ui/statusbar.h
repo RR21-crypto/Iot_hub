@@ -18,3 +18,5 @@ void statusbar_set_time(const struct tm *now);
 void statusbar_set_wifi(bool connected);
 
 void statusbar_set_bt(bool enabled, bool connected);
+
+void statusbar_apply_theme(void);

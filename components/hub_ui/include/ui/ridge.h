@@ -20,6 +20,13 @@ typedef enum {
 typedef struct ridge_page ridge_page_t;
 
 /**
+ * @brief Switch the wallpaper and glass parameters between dawn (false) and night (true)
+ */
+void ridge_set_night(bool night);
+
+bool ridge_is_night(void);
+
+/**
  * @brief Start a page on the wallpaper
  *
  * @param soft true: blurred wallpaper, for screens with text and controls

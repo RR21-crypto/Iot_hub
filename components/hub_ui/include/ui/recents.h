@@ -23,3 +23,10 @@ void recents_open(void);
 void recents_close(void);
 
 bool recents_is_open(void);
+
+/**
+ * @brief Hide screen content in Recent Apps while sensitive input (e.g. a password) is visible
+ */
+void recents_set_private(bool on);
+
+void recents_apply_theme(void);

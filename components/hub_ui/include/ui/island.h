@@ -25,3 +25,5 @@ void island_message(const char *icon, const char *text);
  * @brief Show text until island_hold(NULL, NULL) or a tap. Messages may cover it for a moment.
  */
 void island_hold(const char *icon, const char *text);
+
+void island_apply_theme(void);
