@@ -56,8 +56,13 @@ static void bt_clicked(lv_event_t *e)
 {
     bt_svc_status_t st;
     bt_svc_get_status(&st);
-    bt_svc_set_enabled(!st.enabled);
+    esp_err_t err = bt_svc_set_enabled(!st.enabled);
     quick_panel_refresh();
+    if (err == ESP_ERR_NO_MEM) {
+        ui_toast_show("Not enough memory for Bluetooth, try again");
+    } else if (err != ESP_OK) {
+        ui_toast_show("Bluetooth could not start");
+    }
 }
 
 static lv_obj_t *tile_create(lv_obj_t *parent, const char *icon, const char *name, lv_event_cb_t cb)

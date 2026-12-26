@@ -6,6 +6,7 @@
 #include <string.h>
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
@@ -27,6 +28,7 @@ static const char *TAG = "bt_svc";
 static const ble_uuid128_t svc_uuid  = ANNA_UUID(0x01);
 static const ble_uuid128_t info_uuid = ANNA_UUID(0x02);
 static const ble_uuid128_t msg_uuid  = ANNA_UUID(0x03);
+#define BLE_MIN_DMA_FREE        (40 * 1024)     // the stack takes 38.6 KB (measured)
 #define UUID_USER_DESCRIPTION   0x2901  // standard descriptor: shows the names in nRF Connect
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
@@ -202,6 +204,12 @@ static void host_task(void *param)
 
 static esp_err_t stack_start(void)
 {
+    // The controller does not return an error when its allocations fail: it panics
+    size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
+    if (dma_free < BLE_MIN_DMA_FREE) {
+        ESP_LOGW(TAG, "not started: %u B internal RAM free, %u needed", (unsigned)dma_free, BLE_MIN_DMA_FREE);
+        return ESP_ERR_NO_MEM;
+    }
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble init failed: %s", esp_err_to_name(err));

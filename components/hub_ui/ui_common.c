@@ -199,6 +199,7 @@ void ui_toast_show(const char *text)
     toast_expired(NULL);
     toast = lv_label_create(lv_layer_top());
     lv_label_set_text(toast, text);
+    lv_obj_set_style_text_color(toast, lv_color_white(), 0);    // the top layer has no theme color
     lv_label_set_long_mode(toast, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(toast, LV_SIZE_CONTENT);
     lv_obj_set_style_max_width(toast, UI_SCREEN_W - 40, 0);
