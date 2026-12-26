@@ -24,6 +24,8 @@ typedef struct {
 
 esp_err_t bt_svc_set_enabled(bool enabled);
 
+bool bt_svc_is_enabled(void);
+
 void bt_svc_get_status(bt_svc_status_t *status);
 
 /**

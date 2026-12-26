@@ -9,7 +9,7 @@ Format (156-byte little-endian header followed by raw .bin payload):
   sha256[32]      SHA-256 of raw payload
   sig_len         uint16 (DER ECDSA P-256 signature length, <= 72)
   reserved        uint16 = 0
-  sig[72]         DER ECDSA signature over (sha256[32] || board_id[32] || payload_size(le32))
+  sig[72]         DER ECDSA signature over (header_ver(le16) || flags(le16) || payload_size(le32) || board_id[32] || sha256[32])
 
 Usage:
   python tools/sign_ota.py C:/esp/build_hub/anna_display.bin out.aota --key C:/esp/keys/anna_ota_priv.pem
@@ -48,7 +48,7 @@ def sign_file(bin_path, out_path, key_path, board_id=BOARD_ID):
 
     sha = hashlib.sha256(payload).digest()
     board_padded = board_id.ljust(32, b"\x00")
-    sign_msg = sha + board_padded + struct.pack("<I", len(payload))
+    sign_msg = struct.pack("<HHI", HEADER_VER, 0, len(payload)) + board_padded + sha
 
     ossl = find_openssl()
     with tempfile.NamedTemporaryFile(delete=False) as tf_in, tempfile.NamedTemporaryFile(delete=False) as tf_sig:

@@ -12,6 +12,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -20,6 +21,7 @@
 #include "main.h"
 #include "core/app_sm.h"
 #include "services/dev_console.h"
+#include "services/sd_svc.h"
 #include "ota_pubkey.h"
 #include "ota_svc.h"
 
@@ -56,7 +58,7 @@ static int64_t pin_locked_until_us;
 static void rotate_pin(void)
 {
     snprintf(pin_code, sizeof(pin_code), "%04u", (unsigned)(esp_random() % 10000));
-    ESP_LOGI(TAG, "OTA PIN rotated");
+    ESP_LOGI(TAG, "OTA PIN rotated (view on screen in Settings)");
 }
 
 static bool ct_equal_4(const char *a, const char *b)
@@ -102,6 +104,20 @@ static pin_result_t verify_pin_query(httpd_req_t *req)
     return PIN_WRONG;
 }
 
+static void invalidate_rejected_slot(const esp_partition_t *part)
+{
+    if (!part) {
+        return;
+    }
+    // Erase first flash sector so a rejected/tampered image can never remain bootable
+    esp_err_t err = esp_partition_erase_range(part, 0, 4096);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "failed to erase rejected slot %s header: %s", part->label, esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "erased header of rejected slot %s", part->label);
+    }
+}
+
 static bool validate_header(const anna_ota_hdr_t *hdr, size_t max_part_size, const char **err_msg)
 {
     if (memcmp(hdr->magic, ANNA_OTA_MAGIC, 8) != 0) {
@@ -139,14 +155,18 @@ static bool verify_signature(const anna_ota_hdr_t *hdr, const uint8_t computed_s
         return false;
     }
 
-    // Signed message = sha256[32] || board_id[32] || payload_size(le32)
-    uint8_t sign_msg[68];
-    memcpy(sign_msg, hdr->sha256, 32);
-    memcpy(sign_msg + 32, hdr->board_id, 32);
-    sign_msg[64] = (uint8_t)(hdr->payload_size & 0xFF);
-    sign_msg[65] = (uint8_t)((hdr->payload_size >> 8) & 0xFF);
-    sign_msg[66] = (uint8_t)((hdr->payload_size >> 16) & 0xFF);
-    sign_msg[67] = (uint8_t)((hdr->payload_size >> 24) & 0xFF);
+    // Signed message = header_ver(le16) || flags(le16) || payload_size(le32) || board_id[32] || sha256[32]
+    uint8_t sign_msg[72];
+    sign_msg[0] = (uint8_t)(hdr->header_ver & 0xFF);
+    sign_msg[1] = (uint8_t)((hdr->header_ver >> 8) & 0xFF);
+    sign_msg[2] = (uint8_t)(hdr->flags & 0xFF);
+    sign_msg[3] = (uint8_t)((hdr->flags >> 8) & 0xFF);
+    sign_msg[4] = (uint8_t)(hdr->payload_size & 0xFF);
+    sign_msg[5] = (uint8_t)((hdr->payload_size >> 8) & 0xFF);
+    sign_msg[6] = (uint8_t)((hdr->payload_size >> 16) & 0xFF);
+    sign_msg[7] = (uint8_t)((hdr->payload_size >> 24) & 0xFF);
+    memcpy(sign_msg + 8, hdr->board_id, 32);
+    memcpy(sign_msg + 40, hdr->sha256, 32);
 
     uint8_t msg_digest[32];
     size_t digest_len = 0;
@@ -228,7 +248,8 @@ static esp_err_t check_get(httpd_req_t *req)
     return httpd_resp_sendstr(req, "");
 }
 
-static esp_err_t fail_http(httpd_req_t *req, esp_ota_handle_t ota, psa_hash_operation_t *hash_op,
+static esp_err_t fail_http(httpd_req_t *req, const esp_partition_t *wipe_part, esp_ota_handle_t ota,
+                           psa_hash_operation_t *hash_op, bool notify_ui,
                            const char *status, const char *msg)
 {
     ESP_LOGE(TAG, "%s", msg);
@@ -238,7 +259,12 @@ static esp_err_t fail_http(httpd_req_t *req, esp_ota_handle_t ota, psa_hash_oper
     if (ota) {
         esp_ota_abort(ota);
     }
-    app_sm_post(APP_EVT_OTA_PROGRESS, -1);
+    if (wipe_part) {
+        invalidate_rejected_slot(wipe_part);
+    }
+    if (notify_ui) {
+        app_sm_post(APP_EVT_OTA_PROGRESS, -1);
+    }
     httpd_resp_set_status(req, status);
     return httpd_resp_sendstr(req, msg);
 }
@@ -256,6 +282,7 @@ static int recv_exact(httpd_req_t *req, void *dst, size_t len)
         if (n <= 0) {
             return -1;
         }
+        retries = 0;
         got += (size_t)n;
     }
     return 0;
@@ -265,41 +292,42 @@ static esp_err_t update_post(httpd_req_t *req)
 {
     pin_result_t pr = verify_pin_query(req);
     if (pr == PIN_LOCKED) {
-        return fail_http(req, 0, NULL, "429 Too Many Requests", "Too many wrong codes. Wait 30 s.");
+        // Do not post UI error on unauthenticated PIN failures
+        return fail_http(req, NULL, 0, NULL, false, "429 Too Many Requests", "Too many wrong codes. Wait 30 s.");
     }
     if (pr == PIN_WRONG) {
-        return fail_http(req, 0, NULL, "403 Forbidden", "Wrong code.");
+        return fail_http(req, NULL, 0, NULL, false, "403 Forbidden", "Wrong code.");
     }
 
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
     if (!part || req->content_len <= sizeof(anna_ota_hdr_t)) {
-        return fail_http(req, 0, NULL, "400 Bad Request", "Missing or truncated .aota package.");
+        return fail_http(req, NULL, 0, NULL, true, "400 Bad Request", "Missing or truncated .aota package.");
     }
 
     anna_ota_hdr_t hdr;
     if (recv_exact(req, &hdr, sizeof(hdr)) != 0) {
-        return fail_http(req, 0, NULL, "400 Bad Request", "Failed to read package header.");
+        return fail_http(req, NULL, 0, NULL, true, "400 Bad Request", "Failed to read package header.");
     }
 
     const char *err_msg = "Invalid package.";
     if (!validate_header(&hdr, part->size, &err_msg)) {
-        return fail_http(req, 0, NULL, "403 Forbidden", err_msg);
+        return fail_http(req, NULL, 0, NULL, true, "403 Forbidden", err_msg);
     }
     if ((size_t)req->content_len != sizeof(hdr) + hdr.payload_size) {
-        return fail_http(req, 0, NULL, "400 Bad Request", "Package length does not match header.");
+        return fail_http(req, NULL, 0, NULL, true, "400 Bad Request", "Package length does not match header.");
     }
 
     if (psa_crypto_init() != PSA_SUCCESS) {
-        return fail_http(req, 0, NULL, "500 Internal Server Error", "Crypto init failed.");
+        return fail_http(req, NULL, 0, NULL, true, "500 Internal Server Error", "Crypto init failed.");
     }
     psa_hash_operation_t hash_op = PSA_HASH_OPERATION_INIT;
     if (psa_hash_setup(&hash_op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
-        return fail_http(req, 0, NULL, "500 Internal Server Error", "SHA-256 setup failed.");
+        return fail_http(req, NULL, 0, NULL, true, "500 Internal Server Error", "SHA-256 setup failed.");
     }
 
     esp_ota_handle_t ota = 0;
     if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) {
-        return fail_http(req, 0, &hash_op, "500 Internal Server Error", "Could not start OTA write.");
+        return fail_http(req, NULL, 0, &hash_op, true, "500 Internal Server Error", "Could not start OTA write.");
     }
     ESP_LOGI(TAG, "receiving signed %u bytes into %s", (unsigned)hdr.payload_size, part->label);
 
@@ -313,13 +341,14 @@ static esp_err_t update_post(httpd_req_t *req)
             continue;
         }
         if (n <= 0) {
-            return fail_http(req, ota, &hash_op, "400 Bad Request", "Upload interrupted.");
+            return fail_http(req, part, ota, &hash_op, true, "400 Bad Request", "Upload interrupted.");
         }
+        retries = 0;
         if (psa_hash_update(&hash_op, buf, (size_t)n) != PSA_SUCCESS) {
-            return fail_http(req, ota, &hash_op, "500 Internal Server Error", "Hash update failed.");
+            return fail_http(req, part, ota, &hash_op, true, "500 Internal Server Error", "Hash update failed.");
         }
         if (esp_ota_write(ota, buf, (size_t)n) != ESP_OK) {
-            return fail_http(req, ota, &hash_op, "500 Internal Server Error", "Flash write failed.");
+            return fail_http(req, part, ota, &hash_op, true, "500 Internal Server Error", "Flash write failed.");
         }
         remaining -= (size_t)n;
         int pct = (int)((hdr.payload_size - remaining) * 100 / hdr.payload_size);
@@ -332,18 +361,20 @@ static esp_err_t update_post(httpd_req_t *req)
     uint8_t computed_sha[32];
     size_t sha_len = 0;
     if (psa_hash_finish(&hash_op, computed_sha, sizeof(computed_sha), &sha_len) != PSA_SUCCESS || sha_len != 32) {
-        return fail_http(req, ota, NULL, "500 Internal Server Error", "SHA-256 finalize failed.");
+        return fail_http(req, part, ota, NULL, true, "500 Internal Server Error", "SHA-256 finalize failed.");
     }
     if (!verify_signature(&hdr, computed_sha, &err_msg)) {
-        return fail_http(req, ota, NULL, "403 Forbidden", err_msg);
+        return fail_http(req, part, ota, NULL, true, "403 Forbidden", err_msg);
     }
 
     if (esp_ota_end(ota) != ESP_OK) {
+        invalidate_rejected_slot(part);
         app_sm_post(APP_EVT_OTA_PROGRESS, -1);
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "Invalid ESP-IDF image.");
     }
     if (esp_ota_set_boot_partition(part) != ESP_OK) {
+        invalidate_rejected_slot(part);
         app_sm_post(APP_EVT_OTA_PROGRESS, -1);
         return httpd_resp_send_500(req);
     }
@@ -358,57 +389,73 @@ static esp_err_t update_post(httpd_req_t *req)
 
 /* ---------- Local file install (MicroSD / LittleFS) ---------- */
 
+static bool is_sd_path(const char *path)
+{
+    size_t n = strlen(SD_SVC_MOUNT_POINT);
+    return strncmp(path, SD_SVC_MOUNT_POINT, n) == 0 && (path[n] == '/' || path[n] == '\0');
+}
+
 esp_err_t ota_svc_install_file(const char *path)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        ESP_LOGE(TAG, "cannot open %s", path);
-        return ESP_ERR_NOT_FOUND;
+    bool sd_lease = false;
+    if (is_sd_path(path)) {
+        if (!sd_svc_io_begin()) {
+            ESP_LOGE(TAG, "SD not available for %s", path);
+            return ESP_ERR_INVALID_STATE;
+        }
+        sd_lease = true;
     }
 
+    FILE *f = NULL;
+    uint8_t *buf = NULL;
+    esp_ota_handle_t ota = 0;
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
+    bool wrote_flash = false;
+    psa_hash_operation_t hash_op = PSA_HASH_OPERATION_INIT;
+    bool hash_active = false;
+    esp_err_t err = ESP_FAIL;
+
     if (!part) {
-        fclose(f);
-        return ESP_ERR_NOT_FOUND;
+        err = ESP_ERR_NOT_FOUND;
+        goto cleanup;
+    }
+
+    f = fopen(path, "rb");
+    if (!f) {
+        ESP_LOGE(TAG, "cannot open %s", path);
+        err = ESP_ERR_NOT_FOUND;
+        goto cleanup;
     }
 
     anna_ota_hdr_t hdr;
     if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
-        fclose(f);
-        return ESP_ERR_INVALID_SIZE;
+        err = ESP_ERR_INVALID_SIZE;
+        goto cleanup;
     }
 
     const char *err_msg = "Invalid package";
     if (!validate_header(&hdr, part->size, &err_msg)) {
         ESP_LOGE(TAG, "%s: %s", path, err_msg);
-        fclose(f);
-        return ESP_ERR_INVALID_ARG;
+        err = ESP_ERR_INVALID_ARG;
+        goto cleanup;
     }
 
-    if (psa_crypto_init() != PSA_SUCCESS) {
-        fclose(f);
-        return ESP_FAIL;
+    if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&hash_op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+        err = ESP_FAIL;
+        goto cleanup;
     }
-    psa_hash_operation_t hash_op = PSA_HASH_OPERATION_INIT;
-    if (psa_hash_setup(&hash_op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
-        fclose(f);
-        return ESP_FAIL;
-    }
+    hash_active = true;
 
-    esp_ota_handle_t ota = 0;
-    esp_err_t err = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &ota);
+    err = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &ota);
     if (err != ESP_OK) {
-        psa_hash_abort(&hash_op);
-        fclose(f);
-        return err;
+        goto cleanup;
     }
+    wrote_flash = true;
 
-    uint8_t *buf = malloc(OTA_BUF_SIZE);
+    buf = malloc(OTA_BUF_SIZE);
     if (!buf) {
-        esp_ota_abort(ota);
-        psa_hash_abort(&hash_op);
-        fclose(f);
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
+        goto cleanup;
     }
 
     size_t remaining = hdr.payload_size;
@@ -417,46 +464,59 @@ esp_err_t ota_svc_install_file(const char *path)
         size_t n = fread(buf, 1, chunk, f);
         if (n != chunk) {
             err = ESP_ERR_INVALID_SIZE;
-            break;
+            goto cleanup;
         }
         if (psa_hash_update(&hash_op, buf, n) != PSA_SUCCESS) {
             err = ESP_FAIL;
-            break;
+            goto cleanup;
         }
         err = esp_ota_write(ota, buf, n);
         if (err != ESP_OK) {
-            break;
+            goto cleanup;
         }
         remaining -= n;
-    }
-    free(buf);
-    fclose(f);
-
-    if (err != ESP_OK) {
-        esp_ota_abort(ota);
-        psa_hash_abort(&hash_op);
-        return err;
     }
 
     uint8_t computed_sha[32];
     size_t sha_len = 0;
+    hash_active = false;
     if (psa_hash_finish(&hash_op, computed_sha, sizeof(computed_sha), &sha_len) != PSA_SUCCESS || sha_len != 32) {
-        esp_ota_abort(ota);
-        return ESP_FAIL;
+        err = ESP_FAIL;
+        goto cleanup;
     }
     if (!verify_signature(&hdr, computed_sha, &err_msg)) {
         ESP_LOGE(TAG, "%s: %s", path, err_msg);
-        esp_ota_abort(ota);
-        return ESP_ERR_INVALID_STATE;
+        err = ESP_ERR_INVALID_STATE;
+        goto cleanup;
     }
 
     err = esp_ota_end(ota);
+    ota = 0;
     if (err != ESP_OK) {
-        return err;
+        goto cleanup;
     }
     err = esp_ota_set_boot_partition(part);
     if (err == ESP_OK) {
+        wrote_flash = false;
         ESP_LOGI(TAG, "verified %s and set boot partition %s", path, part->label);
+    }
+
+cleanup:
+    if (hash_active) {
+        psa_hash_abort(&hash_op);
+    }
+    if (ota) {
+        esp_ota_abort(ota);
+    }
+    if (err != ESP_OK && wrote_flash) {
+        invalidate_rejected_slot(part);
+    }
+    free(buf);
+    if (f) {
+        fclose(f);
+    }
+    if (sd_lease) {
+        sd_svc_io_end();
     }
     return err;
 }
@@ -481,7 +541,7 @@ esp_err_t ota_svc_start(void)
     httpd_register_uri_handler(server, &page);
     httpd_register_uri_handler(server, &check);
     httpd_register_uri_handler(server, &update);
-    ESP_LOGI(TAG, "signed OTA page ready, code %s", pin_code);
+    ESP_LOGI(TAG, "signed OTA server started");
     return ESP_OK;
 }
 
@@ -517,13 +577,12 @@ static void cmd_ota(const char *args)
         const esp_partition_t *run = esp_ota_get_running_partition();
         esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
         esp_ota_get_state_partition(run, &st);
-        printf("running=%s ver=%s state=%d pending=%d server=%d code=%s\n",
+        printf("running=%s ver=%s state=%d pending=%d server=%d\n",
                run ? run->label : "?",
                esp_app_get_description()->version,
                (int)st,
                ota_svc_is_pending_verify() ? 1 : 0,
-               server ? 1 : 0,
-               server ? pin_code : "-");
+               server ? 1 : 0);
     } else if (strcmp(args, "rollback") == 0) {
         if (!esp_ota_check_rollback_is_possible()) {
             printf("rollback not possible (no valid previous image)\n");
@@ -554,32 +613,26 @@ static void cmd_ota(const char *args)
             0x04,0x06,0x07,0xe8,0xcb,0x5c,0x2f,0x36,0x24,0x57,0x94,0xf7,0x21,0x2c,0x1e,0x40
         };
         static const uint8_t ok_sig[71] = {
-            0x30,0x45,0x02,0x20,0x08,0x21,0x92,0x01,0xe9,0x14,0x18,0xef,0x5f,0x6f,0xba,0xac,
-            0x00,0x66,0xa6,0x39,0x2b,0xdd,0x1c,0x8a,0x60,0x05,0x7c,0xce,0x54,0x7e,0xcd,0xb0,
-            0x1a,0x28,0xd8,0xca,0x02,0x21,0x00,0xaa,0xe9,0xb9,0x3c,0xd8,0x69,0x31,0x0f,0x26,
-            0xed,0xa8,0x73,0xac,0x5e,0xfc,0x76,0x38,0xe2,0x6a,0xd6,0xbc,0xe9,0x7a,0x6d,0xb4,
-            0x4a,0x2b,0xf1,0x5a,0x57,0xc9,0xc7
+            0x30,0x45,0x02,0x20,0x15,0xcf,0x84,0xd7,0x34,0x4d,0x65,0x9d,0x20,0x91,0x34,0x8c,
+            0x0f,0xec,0xf8,0xfb,0xa7,0xbf,0xab,0xf1,0xd5,0xc3,0x91,0x6d,0xc3,0x2a,0xd9,0x2d,
+            0x5d,0x67,0x64,0x66,0x02,0x21,0x00,0xea,0xf9,0x7d,0x6b,0xe9,0x34,0xb7,0xd5,0xf7,
+            0xea,0xb6,0xa5,0x74,0x97,0x9e,0x83,0x75,0x01,0xcc,0x30,0x9b,0xc5,0xbf,0x82,0x1e,
+            0xd3,0x64,0x91,0xe2,0x16,0xe9,0x99
         };
         memcpy(h.sha256, ok_sha, 32);
         memcpy(h.sig, ok_sig, sizeof(ok_sig));
         bool r4 = verify_signature(&h, ok_sha, &msg);   // real OpenSSL ECDSA sig accepted
+        h.flags = 1;
+        bool r5 = !verify_signature(&h, ok_sha, &msg);  // tampered flags rejected
+        h.flags = 0;
         h.sig[10] ^= 0x01;
-        bool r5 = !verify_signature(&h, ok_sha, &msg);  // 1-bit tampered sig rejected
-        printf("ota_selftest: bad_magic=%s wrong_board=%s valid_hdr=%s valid_sig=%s bad_sig=%s => %s\n",
+        bool r6 = !verify_signature(&h, ok_sha, &msg);  // 1-bit tampered sig rejected
+        printf("ota_selftest: bad_magic=%s wrong_board=%s valid_hdr=%s valid_sig=%s bad_flags=%s bad_sig=%s => %s\n",
                r1 ? "OK" : "FAIL", r2 ? "OK" : "FAIL", r3 ? "OK" : "FAIL",
-               r4 ? "OK" : "FAIL", r5 ? "OK" : "FAIL",
-               (r1 && r2 && r3 && r4 && r5) ? "PASS" : "FAIL");
-    } else if (strcmp(args, "boot_next") == 0) {
-        const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
-        esp_err_t err = next ? esp_ota_set_boot_partition(next) : ESP_ERR_NOT_FOUND;
-        printf("set_boot_partition(%s) -> %s\n", next ? next->label : "?", esp_err_to_name(err));
-        if (err == ESP_OK) {
-            fflush(stdout);
-            vTaskDelay(pdMS_TO_TICKS(150));
-            esp_restart();
-        }
+               r4 ? "OK" : "FAIL", r5 ? "OK" : "FAIL", r6 ? "OK" : "FAIL",
+               (r1 && r2 && r3 && r4 && r5 && r6) ? "PASS" : "FAIL");
     } else {
-        printf("usage: ota [status|rollback|install <path>|selftest|boot_next]\n");
+        printf("usage: ota [status|rollback|install <path>|selftest]\n");
     }
 }
 

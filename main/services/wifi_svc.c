@@ -22,6 +22,17 @@ static wifi_svc_status_t status;            // guarded by status_lock
 static esp_timer_handle_t retry_timer;
 static bool scanning;
 static bool radio_on = true;              // false = turned off from the quick panel
+static bool driver_started;
+static bool scan_completed;
+static bool ble_coex_active;
+
+static esp_err_t apply_wifi_ps(void)
+{
+    if (!driver_started || !radio_on) {
+        return ESP_OK;
+    }
+    return esp_wifi_set_ps(ble_coex_active ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+}
 
 static void set_state(wifi_svc_state_t state, const char *reason)
 {
@@ -34,10 +45,25 @@ static void set_state(wifi_svc_state_t state, const char *reason)
     portEXIT_CRITICAL(&status_lock);
 }
 
+static bool has_saved_network_checked(bool *config_ok)
+{
+    if (!driver_started) {
+        if (config_ok) {
+            *config_ok = false;
+        }
+        return false;
+    }
+    wifi_config_t cfg;
+    esp_err_t err = esp_wifi_get_config(WIFI_IF_STA, &cfg);
+    if (config_ok) {
+        *config_ok = (err == ESP_OK);
+    }
+    return err == ESP_OK && cfg.sta.ssid[0] != '\0';
+}
+
 static bool has_saved_network(void)
 {
-    wifi_config_t cfg;
-    return esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0';
+    return has_saved_network_checked(NULL);
 }
 
 static const char *reason_text(uint8_t reason)
@@ -91,6 +117,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
     case WIFI_EVENT_SCAN_DONE:
         scanning = false;
+        scan_completed = true;
         app_sm_post(APP_EVT_WIFI_SCAN_DONE, 0);
         break;
     default:
@@ -143,10 +170,14 @@ esp_err_t wifi_svc_init(void)
     } else {
         ESP_LOGI(TAG, "no saved network, use Settings > WiFi");
     }
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start failed");     // STA_START then connects
-    // No power saving: the board is USB powered, and many WiFi extenders drop packets for
-    // sleeping clients, which makes the board unreachable from a laptop (OTA page, ping)
-    return esp_wifi_set_ps(WIFI_PS_NONE);
+    driver_started = true;  // set before esp_wifi_start() so WIFI_EVENT_STA_START sees saved network
+    err = esp_wifi_start();
+    if (err != ESP_OK) {
+        driver_started = false;
+        ESP_LOGE(TAG, "start failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    return apply_wifi_ps();
 }
 
 esp_err_t wifi_svc_connect(const char *ssid, const char *password)
@@ -201,7 +232,7 @@ esp_err_t wifi_svc_set_enabled(bool enabled)
     set_state(WIFI_SVC_NOT_SET, NULL);
     ESP_LOGI(TAG, "on");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start failed");    // STA_START reconnects
-    return esp_wifi_set_ps(WIFI_PS_NONE);
+    return apply_wifi_ps();
 }
 
 bool wifi_svc_is_enabled(void)
@@ -209,9 +240,28 @@ bool wifi_svc_is_enabled(void)
     return radio_on;
 }
 
-bool wifi_svc_has_saved_network(void)
+bool wifi_svc_is_driver_started(void)
 {
-    return has_saved_network();
+    return driver_started;
+}
+
+bool wifi_svc_has_saved_network(bool *config_ok)
+{
+    return has_saved_network_checked(config_ok);
+}
+
+bool wifi_svc_scan_completed(void)
+{
+    return scan_completed;
+}
+
+void wifi_svc_set_ble_coex(bool ble_active)
+{
+    ble_coex_active = ble_active;
+    esp_err_t err = apply_wifi_ps();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "apply_wifi_ps(%d) failed: %s", ble_active ? 1 : 0, esp_err_to_name(err));
+    }
 }
 
 esp_err_t wifi_svc_scan_start(void)

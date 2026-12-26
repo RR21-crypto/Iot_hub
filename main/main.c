@@ -7,6 +7,7 @@
  * (or after 5 healthy UI ticks if no WiFi network is saved).
  */
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "bsp/esp-bsp.h"
 #include "pcf85063.h"
 #include "main.h"
@@ -48,6 +49,9 @@ void app_main(void)
     disp_cfg.lvgl_port_cfg.task_stack = LVGL_TASK_STACK;
     if (bsp_display_start_with_config(&disp_cfg) == NULL) {
         ESP_LOGE(TAG, "Display init failed - check board revision (this BSP is for V3.0)");
+        if (ota_svc_is_pending_verify() && esp_ota_check_rollback_is_possible()) {
+            esp_ota_mark_app_invalid_rollback_and_reboot();
+        }
         return;
     }
     bsp_display_backlight_on();
@@ -70,7 +74,19 @@ void app_main(void)
 
     app_sm_post(ui_ok ? APP_EVT_INIT_DONE : APP_EVT_INIT_FAILED, 0);
     if (!ui_ok) {
+        if (ota_svc_is_pending_verify() && esp_ota_check_rollback_is_possible()) {
+            esp_ota_mark_app_invalid_rollback_and_reboot();
+        }
         return;
+    }
+    if (storage_nvs_was_erased()) {
+        bsp_display_lock(0);
+        ui_toast_show("Settings & WiFi were reset (NVS rebuilt)");
+        bsp_display_unlock();
+    } else if (storage_user_corrupt()) {
+        bsp_display_lock(0);
+        ui_toast_show("User storage unreadable (not formatted to protect notes)");
+        bsp_display_unlock();
     }
 
     // 7. Dev console over USB-Serial-JTAG + Phase 1 test/benchmark commands
@@ -82,8 +98,12 @@ void app_main(void)
         ESP_LOGW(TAG, "dev console not started");
     }
 
-    // 8. WiFi last: WIFI_UP triggers NTP, signed OTA server, and rollback confirmation
-    if (wifi_svc_init() != ESP_OK) {
-        ESP_LOGW(TAG, "WiFi init failed");
+    // 8. WiFi + OTA HTTP server (server starts as soon as WiFi driver is up, without waiting for IP)
+    if (wifi_svc_init() == ESP_OK) {
+        if (ota_svc_start() != ESP_OK) {
+            ESP_LOGE(TAG, "OTA HTTP server failed to start");
+        }
+    } else {
+        ESP_LOGE(TAG, "WiFi init failed (pending firmware will roll back)");
     }
 }
