@@ -345,6 +345,9 @@ static void sd_worker_task(void *arg)
             io_active--;
             if (st == ESP_OK) {
                 health_fail_streak = 0;
+                if (io_active == 0 && card && !ejecting && !removal_pending) {
+                    cur_status.state = SD_STATE_MOUNTED;
+                }
             } else if (++health_fail_streak >= SD_HEALTH_FAIL_LIMIT) {
                 removal_pending = true;
                 trigger_remove = true;

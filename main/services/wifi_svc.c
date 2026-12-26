@@ -16,11 +16,13 @@
 static const char *TAG = "wifi_svc";
 
 #define WIFI_RETRY_DELAY_US     (5 * 1000 * 1000)
+#define WIFI_SCAN_GRACE_US      (3 * 1000 * 1000)
 
 static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static wifi_svc_status_t status;            // guarded by status_lock
 static esp_timer_handle_t retry_timer;
 static bool scanning;
+static bool scan_results_unread;
 static bool radio_on = true;              // false = turned off from the quick panel
 static bool driver_started;
 static bool scan_completed;
@@ -84,6 +86,10 @@ static const char *reason_text(uint8_t reason)
 
 static void retry_cb(void *arg)
 {
+    if (scan_results_unread && !scanning) {
+        scan_results_unread = false;
+        esp_wifi_clear_ap_list();
+    }
     // The disconnect done by wifi_svc_connect() also arms this timer: don't reconnect if already up
     if (radio_on && has_saved_network() && !scanning && status.state != WIFI_SVC_CONNECTED) {
         set_state(WIFI_SVC_CONNECTING, NULL);
@@ -115,11 +121,26 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         break;
     }
-    case WIFI_EVENT_SCAN_DONE:
+    case WIFI_EVENT_SCAN_DONE: {
+        const wifi_event_sta_scan_done_t *ev = data;
+        bool ok = (ev != NULL && ev->status == 0);
         scanning = false;
-        scan_completed = true;
-        app_sm_post(APP_EVT_WIFI_SCAN_DONE, 0);
+        if (ok) {
+            scan_completed = true;
+            scan_results_unread = true;
+        } else {
+            ESP_LOGW(TAG, "scan failed (status %lu)", ev ? (unsigned long)ev->status : 999UL);
+            scan_results_unread = false;
+            esp_wifi_clear_ap_list();
+        }
+        app_sm_post(APP_EVT_WIFI_SCAN_DONE, ok ? 1 : 0);
+        // Leave a short grace window for Settings to read results, then free unread APs and resume reconnect
+        if (radio_on) {
+            esp_timer_stop(retry_timer);
+            esp_timer_start_once(retry_timer, WIFI_SCAN_GRACE_US);
+        }
         break;
+    }
     default:
         break;
     }
@@ -148,6 +169,10 @@ static void ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 esp_err_t wifi_svc_init(void)
 {
+#ifdef CONFIG_ANNA_TEST_WIFI_INIT_FAIL
+    ESP_LOGE(TAG, "CONFIG_ANNA_TEST_WIFI_INIT_FAIL: simulating WiFi init failure");
+    return ESP_FAIL;
+#endif
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init failed");
     esp_err_t err = esp_event_loop_create_default();
     ESP_RETURN_ON_FALSE(err == ESP_OK || err == ESP_ERR_INVALID_STATE, err, TAG, "event loop failed");
@@ -221,6 +246,11 @@ esp_err_t wifi_svc_set_enabled(bool enabled)
     if (!enabled) {
         bool was_connected = status.state == WIFI_SVC_CONNECTED;
         esp_timer_stop(retry_timer);
+        scanning = false;
+        if (scan_results_unread) {
+            scan_results_unread = false;
+            esp_wifi_clear_ap_list();
+        }
         esp_wifi_stop();
         set_state(WIFI_SVC_OFF, NULL);
         ESP_LOGI(TAG, "off");
@@ -266,12 +296,20 @@ void wifi_svc_set_ble_coex(bool ble_active)
 
 esp_err_t wifi_svc_scan_start(void)
 {
-    if (!radio_on) {
+    if (!driver_started || !radio_on || scanning) {
         return ESP_ERR_INVALID_STATE;
     }
     esp_timer_stop(retry_timer);    // a pending reconnect would make the scan fail
+    if (scan_results_unread) {
+        scan_results_unread = false;
+        esp_wifi_clear_ap_list();
+    }
     esp_err_t err = esp_wifi_scan_start(NULL, false);
-    scanning = err == ESP_OK;
+    if (err == ESP_OK) {
+        scanning = true;
+    } else if (radio_on && has_saved_network() && status.state != WIFI_SVC_CONNECTED) {
+        esp_timer_start_once(retry_timer, WIFI_RETRY_DELAY_US);
+    }
     return err;
 }
 
@@ -279,6 +317,7 @@ int wifi_svc_scan_results(wifi_svc_ap_t *out, int max)
 {
     static wifi_ap_record_t records[WIFI_SVC_MAX_APS];
     uint16_t n = WIFI_SVC_MAX_APS;
+    scan_results_unread = false;
     if (esp_wifi_scan_get_ap_records(&n, records) != ESP_OK) {
         return 0;
     }
@@ -299,7 +338,8 @@ int wifi_svc_scan_results(wifi_svc_ap_t *out, int max)
         count++;
     }
     // Resume reconnecting to the saved network if we are not connected
-    if (status.state != WIFI_SVC_CONNECTED && has_saved_network()) {
+    if (radio_on && status.state != WIFI_SVC_CONNECTED && has_saved_network()) {
+        esp_timer_stop(retry_timer);
         esp_timer_start_once(retry_timer, 100 * 1000);
     }
     return count;

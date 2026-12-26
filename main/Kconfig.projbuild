@@ -1,0 +1,18 @@
+menu "Anna Hub Test Hooks (OFF for normal builds)"
+
+    config ANNA_TEST_BOOT_CRASH
+        bool "Force abort() during boot (Phase 1 rollback Test 1)"
+        default n
+        help
+            Test-only fault injection. Triggers abort() early in app_main() so the
+            bootloader rolls back a pending OTA image. Must stay disabled in normal builds.
+
+    config ANNA_TEST_WIFI_INIT_FAIL
+        bool "Force WiFi init failure (Phase 1 rollback Test 2)"
+        default n
+        help
+            Test-only fault injection. Makes wifi_svc_init() return ESP_FAIL so app_sm
+            rolls back a pending OTA image after the health check deadline (~30 s).
+            Must stay disabled in normal builds.
+
+endmenu

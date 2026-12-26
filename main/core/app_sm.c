@@ -103,7 +103,7 @@ static const app_desc_t *active_app;
 static lv_obj_t *active_screen;
 static int healthy_ticks;
 static bool got_wifi_ip;
-static bool verify_scan_started;
+static int next_scan_try_tick = 15;
 
 /* ---------- actions (display lock is held) ---------- */
 
@@ -158,11 +158,12 @@ static bool tick(const app_msg_t *msg)
         active_app->on_tick();
     }
 
-    // Safe rollback health check for pending OTA images (B3 + B4):
+    // Safe rollback health check for pending OTA images (B3 + B4 + F1 + F2):
     // - Never confirm if WiFi driver failed, NVS config read failed, or OTA server is down.
-    // - If a saved network hasn't connected (e.g. router off), trigger a radio scan at 20 s.
-    // - Confirm after 60 s of healthy UI once driver + OTA server are up AND
-    //   (no network saved OR got IP OR radio scan completed).
+    // - If a saved network hasn't connected (e.g. router off), retry a radio scan periodically
+    //   until one succeeds with status == 0 or the deadline passes.
+    // - Confirm only after 60 s of healthy UI once driver + OTA server are up AND
+    //   (no network saved OR got IP OR radio scan completed OR user turned WiFi off).
     // - Force rollback if required checks fail past deadline.
     if (ota_svc_is_pending_verify()) {
         healthy_ticks++;
@@ -180,16 +181,24 @@ static bool tick(const app_msg_t *msg)
             return true;
         }
 
-        if (driver_ok && cfg_ok && ota_ok && saved && !got_wifi_ip && !verify_scan_started && healthy_ticks >= 20) {
-            verify_scan_started = true;
-            ESP_LOGI(TAG, "OTA health check: triggering WiFi radio scan (router may be off)");
+        if (driver_ok && cfg_ok && ota_ok && saved && !got_wifi_ip
+                && !wifi_svc_scan_completed() && wifi_svc_is_enabled()
+                && healthy_ticks >= next_scan_try_tick) {
             bsp_display_unlock();
-            wifi_svc_scan_start();
+            esp_err_t serr = wifi_svc_scan_start();
             bsp_display_lock(0);
+            if (serr == ESP_OK) {
+                ESP_LOGI(TAG, "OTA health check: WiFi radio scan started (t=%ds)", healthy_ticks);
+                next_scan_try_tick = healthy_ticks + 10;
+            } else {
+                ESP_LOGW(TAG, "OTA health check: scan attempt failed (%s), retrying", esp_err_to_name(serr));
+                next_scan_try_tick = healthy_ticks + 3;
+            }
         }
 
         if (driver_ok && cfg_ok && ota_ok && healthy_ticks >= 60) {
-            if (!saved || got_wifi_ip || wifi_svc_scan_completed()) {
+            bool radio_off_by_user = !wifi_svc_is_enabled();
+            if (!saved || got_wifi_ip || wifi_svc_scan_completed() || radio_off_by_user) {
                 ota_svc_mark_valid();
             } else if (healthy_ticks >= 90) {
                 ESP_LOGE(TAG, "OTA health check timed out without IP or completed scan, rolling back");
@@ -215,12 +224,9 @@ static bool wifi_up(const app_msg_t *msg)
     got_wifi_ip = true;
     statusbar_set_wifi(true);
     quick_panel_refresh();
-    // Run network/server setup outside the display lock
+    // Run network sync outside the display lock; OTA validity is confirmed only by tick() at 60 s
     bsp_display_unlock();
     time_svc_sync_start();
-    if (ota_svc_start() == ESP_OK && ota_svc_is_running() && wifi_svc_is_driver_started()) {
-        ota_svc_mark_valid();
-    }
     bsp_display_lock(0);
     return forward_to_app(msg);
 }

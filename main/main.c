@@ -3,9 +3,10 @@
  *
  * Boot: storage -> RTC/time -> display (locks ST7701 SPI cmds) -> MicroSD worker ->
  *       state machine -> UI -> INIT_DONE -> dev console -> WiFi.
- * Rollback is NOT cancelled here: app_sm confirms valid only after WiFi+OTA start
- * (or after 5 healthy UI ticks if no WiFi network is saved).
+ * Rollback is NOT cancelled here: app_sm confirms valid only after 60 s of healthy UI
+ * with WiFi driver + OTA server running (and IP, radio scan, no saved network, or WiFi off).
  */
+#include <stdlib.h>
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "bsp/esp-bsp.h"
@@ -29,6 +30,10 @@ static const char *TAG = "main";
 
 void app_main(void)
 {
+#ifdef CONFIG_ANNA_TEST_BOOT_CRASH
+    ESP_LOGE(TAG, "CONFIG_ANNA_TEST_BOOT_CRASH: forcing boot abort for rollback test");
+    abort();
+#endif
     // 1. NVS (64 KB) + coredump check + LittleFS (/assets and /user)
     if (storage_init() != ESP_OK) {
         ESP_LOGW(TAG, "storage not fully available");
