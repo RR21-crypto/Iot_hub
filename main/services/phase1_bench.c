@@ -14,11 +14,13 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "mbedtls/base64.h"
 #include "mqtt_client.h"
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
 #include "services/bt_svc.h"
 #include "services/dev_console.h"
+#include "services/storage.h"
 #include "services/wifi_svc.h"
 #include "ui/ui_common.h"
 #include "phase1_bench.h"
@@ -476,8 +478,37 @@ static void cmd_bench(const char *args)
                 printf("coredump: none (%s)\n", esp_err_to_name(err));
             }
         }
+    } else if (strncmp(args, "asset_put ", 10) == 0) {
+        char name[32], b64[128];
+        if (sscanf(args + 10, "%31s %127s", name, b64) == 2 && !strchr(name, '/') && !strstr(name, "..")) {
+            unsigned char out[96];
+            size_t olen = 0;
+            if (mbedtls_base64_decode(out, sizeof(out), &olen, (const unsigned char *)b64, strlen(b64)) == 0) {
+                char path[64];
+                snprintf(path, sizeof(path), STORAGE_ASSETS_PATH "/%s", name);
+                FILE *f = fopen(path, "ab");
+                if (f) {
+                    fwrite(out, 1, olen, f);
+                    fclose(f);
+                    printf("wrote %u\n", (unsigned)olen);
+                } else {
+                    printf("fopen failed\n");
+                }
+            } else {
+                printf("b64 decode failed\n");
+            }
+        } else {
+            printf("usage: bench asset_put <name> <b64>\n");
+        }
+    } else if (strncmp(args, "asset_rm ", 9) == 0) {
+        char name[32];
+        if (sscanf(args + 9, "%31s", name) == 1 && !strchr(name, '/') && !strstr(name, "..")) {
+            char path[64];
+            snprintf(path, sizeof(path), STORAGE_ASSETS_PATH "/%s", name);
+            printf("rm %s -> %d\n", path, remove(path));
+        }
     } else {
-        printf("usage: bench [mem|ui [pill|panel|swipe|all] [secs]|coex [uri] [secs]|bl on|off|buzzer [ms]|coredump [clear]]\n");
+        printf("usage: bench [mem|ui [pill|panel|swipe|all] [secs]|coex [uri] [secs]|bl on|off|buzzer [ms]|coredump [clear]|asset_put|asset_rm]\n");
     }
 }
 
