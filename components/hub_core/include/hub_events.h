@@ -25,6 +25,7 @@ typedef enum {
     HUB_EVT_MQTT_MESSAGE,           // arg = 0 (read via mqtt_svc state / pc stats)
     HUB_EVT_STORE_CHANGED,          // arg = 0 (pack or app visibility changed)
     HUB_EVT_NOTIFY,                 // arg = 0 (read via ota_svc_take_notify)
+    HUB_EVT_THEME_CHANGED,          // arg = 1 night, 0 day
 } hub_event_id_t;
 
 typedef struct {

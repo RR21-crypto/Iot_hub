@@ -1,7 +1,7 @@
 /*
  * Settings: a menu with one page per topic. WiFi (scan, connect, forget), display and sound,
  * firmware update over WiFi (OTA), MicroSD and storage, board info.
- * Every page fits on the screen, so there is no slow full-screen scrolling.
+ * Scrollable lists (Display & Sound, WiFi scan results) use motion_scroller for 60 fps scrolling.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -27,6 +27,9 @@ typedef enum { PAGE_WIFI, PAGE_DISPLAY, PAGE_UPDATE, PAGE_STORAGE, PAGE_SYSTEM, 
 
 static lv_obj_t *root;
 static page_t page;
+static lv_obj_t *display_list;
+static bool built_night;
+static ui_look_mode_t built_look;
 static lv_obj_t *menu_state[PAGE_COUNT];
 static lv_obj_t *lbl_wifi;
 static lv_obj_t *btn_scan;
@@ -70,6 +73,7 @@ static lv_obj_t *row_create(lv_obj_t *parent)
     lv_obj_set_style_pad_column(row, 12, 0);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
     return row;
 }
 
@@ -273,9 +277,9 @@ static void sound_changed(lv_event_t *e)
     ui_sound_beep(1);
 }
 
-static void switch_create(const char *name, const char *hint, bool on, lv_event_cb_t cb)
+static void switch_create(lv_obj_t *parent, const char *name, const char *hint, bool on, lv_event_cb_t cb)
 {
-    lv_obj_t *card = ui_card_create(root, NULL);
+    lv_obj_t *card = ui_solid_card_create(parent, NULL);
     lv_obj_t *row = row_create(card);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_label_set_text(lv_label_create(row), name);
@@ -291,14 +295,7 @@ static void switch_create(const char *name, const char *hint, bool on, lv_event_
 }
 
 static void display_page(void);
-
-static void rebuild_display_async(void *unused)
-{
-    if (page == PAGE_DISPLAY && root) {
-        lv_obj_clean(root);
-        display_page();
-    }
-}
+static void rebuild_display_async(void *unused);
 
 static void look_mode_clicked(lv_event_t *e)
 {
@@ -317,8 +314,17 @@ static void sleep_timeout_clicked(lv_event_t *e)
 
 static void display_page(void)
 {
+    built_night = ui_night_is_enabled();
+    built_look = ui_look_mode_get();
+    lv_obj_set_style_pad_all(root, 0, 0);
+    display_list = motion_scroller_create(root);
+    lv_obj_set_flex_flow(display_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_hor(display_list, 12, 0);
+    lv_obj_set_style_pad_bottom(display_list, 16, 0);
+    lv_obj_set_style_pad_row(display_list, 10, 0);
+
     // Appearance: Day / Night / Auto (18:00 - 06:00)
-    lv_obj_t *card = ui_card_create(root, NULL);
+    lv_obj_t *card = ui_solid_card_create(display_list, NULL);
     lv_label_set_text(lv_label_create(card), "Appearance");
     lv_obj_t *row = row_create(card);
     lv_obj_set_style_pad_column(row, 8, 0);
@@ -345,7 +351,7 @@ static void display_page(void)
     lv_label_set_text(hint, "Auto uses Night look from 18:00 to 06:00.");
 
     // Auto screen off timeout
-    lv_obj_t *scard = ui_card_create(root, NULL);
+    lv_obj_t *scard = ui_solid_card_create(display_list, NULL);
     lv_label_set_text(lv_label_create(scard), "Auto screen off");
     lv_obj_t *srow = row_create(scard);
     lv_obj_set_style_pad_column(srow, 8, 0);
@@ -368,8 +374,8 @@ static void display_page(void)
         lv_obj_center(lbl);
     }
 
-    switch_create("Sound", "Beeps, for example when a timer is done.", ui_sound_is_enabled(), sound_changed);
-    switch_create("Show FPS / CPU", "Bottom left: frames per second and CPU load.", ui_perf_monitor_get(), fps_changed);
+    switch_create(display_list, "Sound", "Beeps, for example when a timer is done.", ui_sound_is_enabled(), sound_changed);
+    switch_create(display_list, "Show FPS / CPU", "Bottom left: frames per second and CPU load.", ui_perf_monitor_get(), fps_changed);
 }
 
 /* ---------- update ---------- */
@@ -493,8 +499,10 @@ static void update_menu(void)
 static void show_page(void *arg)
 {
     page = (page_t)(uintptr_t)arg;
+    display_list = NULL;
     motion_reveal_begin();
     lv_obj_clean(root);
+    lv_obj_set_style_pad_all(root, 12, 0);
     ui_app_title_set(root, pages[page].name);
     pages[page].build();
     motion_reveal_side(true);
@@ -508,7 +516,9 @@ static void item_clicked(lv_event_t *e)
 static void show_menu(void)
 {
     page = PAGE_MENU;
+    display_list = NULL;
     lv_obj_clean(root);
+    lv_obj_set_style_pad_all(root, 12, 0);
     ui_app_title_set(root, "Settings");
     for (int i = 0; i < PAGE_COUNT; i++) {
         lv_obj_t *item = lv_obj_create(root);
@@ -551,14 +561,38 @@ static void show_menu(void)
     update_menu();
 }
 
+static void rebuild_display_async(void *unused)
+{
+    (void)unused;
+    if (!root || dialog) {
+        return;
+    }
+    if (page == PAGE_DISPLAY) {
+        int32_t sy = display_list ? lv_obj_get_scroll_y(display_list) : 0;
+        display_list = NULL;
+        lv_obj_clean(root);
+        display_page();
+        if (sy > 0 && display_list) {
+            lv_obj_scroll_to_y(display_list, sy, LV_ANIM_OFF);
+        }
+    } else if (page == PAGE_MENU) {
+        show_menu();
+    } else if (page == PAGE_UPDATE || page == PAGE_STORAGE || page == PAGE_SYSTEM) {
+        lv_obj_clean(root);
+        pages[page].build();
+    }
+}
+
 /* ---------- app callbacks ---------- */
 
 static void settings_create(lv_obj_t *parent)
 {
     root = parent;
+    display_list = NULL;
     dialog = NULL;
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 8, 0);
+    lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
     const char *topic = ui_settings_take_page();
     if (topic) {
         page_t target = PAGE_MENU;
@@ -591,11 +625,17 @@ static void settings_destroy(void)
     for (int i = 0; i < PAGE_COUNT; i++) {
         lv_async_call_cancel(show_page, (void *)(uintptr_t)i);
     }
+    display_list = NULL;
     dialog = NULL;      // deleted together with the screen
+    root = NULL;
 }
 
 static void settings_tick(void)
 {
+    if (page == PAGE_DISPLAY && root
+            && (built_night != ui_night_is_enabled() || built_look != ui_look_mode_get())) {
+        lv_async_call(rebuild_display_async, NULL);
+    }
     update_menu();
     update_wifi();
     update_ota();
@@ -612,6 +652,11 @@ static void settings_event(hub_event_id_t event, int arg)
     case HUB_EVT_WIFI_UP:
     case HUB_EVT_WIFI_DOWN:
         settings_tick();
+        break;
+    case HUB_EVT_THEME_CHANGED:
+        if (root && !dialog) {
+            lv_async_call(rebuild_display_async, NULL);
+        }
         break;
     default:
         break;

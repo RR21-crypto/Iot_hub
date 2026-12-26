@@ -9,6 +9,7 @@
 #include "app_registry.h"
 #include "services/time_svc.h"
 #include "ui/island.h"
+#include "ui/motion.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
 
@@ -148,17 +149,40 @@ static void sw_start_clicked(lv_event_t *e)
     sw_update_buttons();
 }
 
+static void add_lap_row(const char *left, const char *right)
+{
+    lv_obj_t *row = lv_obj_create(list_laps);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), 40);
+    ui_solid_card_style(row);
+    lv_obj_set_style_radius(row, 14, 0);
+    lv_obj_set_style_pad_hor(row, 14, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *l1 = lv_label_create(row);
+    lv_label_set_text(l1, left);
+    lv_obj_set_style_text_font(l1, &ui_font_16, 0);
+    lv_obj_set_style_text_color(l1, lv_color_hex(UI_COLOR_TEXT), 0);
+    if (right && right[0]) {
+        lv_obj_t *l2 = lv_label_create(row);
+        lv_label_set_text(l2, right);
+        lv_obj_set_style_text_font(l2, &ui_font_16, 0);
+        lv_obj_set_style_text_color(l2, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    }
+    lv_obj_move_to_index(row, 0);       // newest on top
+}
+
 static void sw_lap_clicked(lv_event_t *e)
 {
     if (sw.running) {
         if (sw.laps >= WATCH_MAX_LAPS) {
             return;
         }
-        char text[48], t[16];
+        char left[20], t[16];
         format_duration(t, sizeof(t), sw_elapsed_us(), true);
-        snprintf(text, sizeof(text), "Lap %d   %s", ++sw.laps, t);
-        lv_obj_t *item = lv_list_add_text(list_laps, text);
-        lv_obj_move_to_index(item, 0);      // newest on top
+        snprintf(left, sizeof(left), "Lap %d", ++sw.laps);
+        add_lap_row(left, t);
     } else {                                // Reset
         sw.elapsed_us = 0;
         sw.laps = 0;
@@ -176,15 +200,16 @@ static void stopwatch_tab_create(lv_obj_t *tab)
     btn_sw_lap = button_create(row, "", sw_lap_clicked);
     sw_update_buttons();
 
-    list_laps = lv_list_create(tab);
-    lv_obj_set_width(list_laps, lv_pct(90));
-    lv_obj_set_flex_grow(list_laps, 1);
-    ui_glass_style(list_laps);
+    list_laps = motion_scroller_create(tab);
+    lv_obj_set_flex_flow(list_laps, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_hor(list_laps, 12, 0);
+    lv_obj_set_style_pad_bottom(list_laps, 12, 0);
+    lv_obj_set_style_pad_row(list_laps, 6, 0);
     // Laps are not kept while the app is closed, only their count
     if (sw.laps) {
         char text[32];
         snprintf(text, sizeof(text), "%d lap(s) recorded", sw.laps);
-        lv_list_add_text(list_laps, text);
+        add_lap_row(text, NULL);
     }
 }
 
@@ -363,6 +388,31 @@ static void watch_destroy(void)
 {
     lv_timer_delete(refresh_timer);
     refresh_timer = NULL;
+    list_laps = NULL;
+}
+
+static void watch_event(hub_event_id_t event, int arg)
+{
+    (void)arg;
+    if (event == HUB_EVT_THEME_CHANGED && list_laps) {
+        uint32_t col = motion_scroller_bg_color();
+        lv_obj_t *sheet = lv_obj_get_parent(list_laps);
+        if (sheet) {
+            lv_obj_set_style_bg_color(sheet, lv_color_hex(col), 0);
+        }
+        lv_obj_set_style_bg_color(list_laps, lv_color_hex(col), 0);
+        for (uint32_t i = 0; i < lv_obj_get_child_count(list_laps); i++) {
+            lv_obj_t *row = lv_obj_get_child(list_laps, i);
+            ui_solid_card_style(row);
+            lv_obj_set_style_radius(row, 14, 0);
+            if (lv_obj_get_child_count(row) >= 1) {
+                lv_obj_set_style_text_color(lv_obj_get_child(row, 0), lv_color_hex(UI_COLOR_TEXT), 0);
+            }
+            if (lv_obj_get_child_count(row) >= 2) {
+                lv_obj_set_style_text_color(lv_obj_get_child(row, 1), lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+            }
+        }
+    }
 }
 
 static void watch_tick(void)
@@ -382,5 +432,6 @@ static const app_desc_t watch_app = {
     .create = watch_create,
     .destroy = watch_destroy,
     .on_tick = watch_tick,
+    .on_event = watch_event,
 };
 HUB_REGISTER_APP(watch_app);

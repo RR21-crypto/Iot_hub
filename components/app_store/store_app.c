@@ -119,7 +119,7 @@ static lv_obj_t *item_card_create(lv_obj_t *parent, uint32_t badge_color, const 
 {
     lv_obj_t *card = lv_obj_create(parent);
     lv_obj_set_size(card, lv_pct(100), LV_SIZE_CONTENT);
-    ui_glass_style(card);
+    ui_solid_card_style(card);
     lv_obj_set_style_radius(card, 18, 0);
     lv_obj_set_style_pad_hor(card, 12, 0);
     lv_obj_set_style_pad_ver(card, 10, 0);
@@ -337,7 +337,7 @@ static void render_editions(void)
     }
 
     if (s.edition_count == 0) {
-        lv_obj_t *hint = ui_card_create(s.list, NULL);
+        lv_obj_t *hint = ui_solid_card_create(s.list, NULL);
         lv_obj_t *lbl = lv_label_create(hint);
         lv_obj_set_width(lbl, lv_pct(100));
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
@@ -349,7 +349,7 @@ static void render_editions(void)
     // Browser WiFi OTA info card
     wifi_svc_status_t ws;
     wifi_svc_get_status(&ws);
-    lv_obj_t *ota_card = ui_card_create(s.list, "WiFi Browser Update");
+    lv_obj_t *ota_card = ui_solid_card_create(s.list, "WiFi Browser Update");
     lv_obj_t *lbl_ota = lv_label_create(ota_card);
     lv_obj_set_width(lbl_ota, lv_pct(100));
     lv_label_set_long_mode(lbl_ota, LV_LABEL_LONG_MODE_WRAP);
@@ -385,7 +385,7 @@ static void render_content(void)
     if (!s.list) {
         return;
     }
-    uint32_t sheet_col = ui_night_is_enabled() ? UI_COLOR_SURFACE : 0xE9EFEE;
+    uint32_t sheet_col = motion_scroller_bg_color();
     lv_obj_t *sheet = lv_obj_get_parent(s.list);
     if (sheet) {
         lv_obj_set_style_bg_color(sheet, lv_color_hex(sheet_col), 0);
@@ -498,6 +498,7 @@ static void store_event(hub_event_id_t event, int arg)
     case HUB_EVT_SD_CHANGED:
     case HUB_EVT_WIFI_UP:
     case HUB_EVT_WIFI_DOWN:
+    case HUB_EVT_THEME_CHANGED:
         schedule_rebuild();
         break;
     default:
