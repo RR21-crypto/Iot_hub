@@ -548,6 +548,9 @@ static void prof_delete_clicked(lv_event_t *e)
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     ui_sound_beep(1);
     if (deck_profiles_delete(idx) == ESP_OK) {
+        if (idx < d.profile_idx) {
+            d.profile_idx--;
+        }
         if (d.profile_idx >= deck_profiles_count()) {
             d.profile_idx = deck_profiles_count() - 1;
         }
@@ -665,6 +668,7 @@ static void prof_new_clicked(lv_event_t *e)
 
 static void show_profiles(void)
 {
+    prof_kb_cancel(NULL);
     d.view = VIEW_PROFILES;
     d.lbl_ble = NULL;
     d.lbl_mqtt = NULL;
@@ -672,9 +676,6 @@ static void show_profiles(void)
     d.card_bt = NULL;
     d.card_presets = NULL;
     d.kb = NULL;
-    d.prof_box = NULL;
-    d.ta_prof = NULL;
-    d.kb_prof = NULL;
 
     lv_obj_remove_flag(d.root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clean(d.root);
@@ -761,6 +762,7 @@ static void show_profiles(void)
 
 static void show_key_editor(int key_idx)
 {
+    prof_kb_cancel(NULL);
     d.view = VIEW_EDIT_KEY;
     d.edit_key_idx = key_idx;
     d.lbl_ble = NULL;
@@ -842,11 +844,11 @@ static void show_key_editor(int key_idx)
 
 static void show_setup(void)
 {
+    prof_kb_cancel(NULL);
     d.view = VIEW_SETUP;
     d.lbl_ble = NULL;
     d.lbl_mqtt = NULL;
     d.lbl_cpu = NULL;
-    d.prof_box = NULL;
     lv_obj_clean(d.root);
     lv_obj_add_flag(d.root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(d.root, LV_DIR_VER);
@@ -934,12 +936,12 @@ static void show_setup(void)
 
 static void show_deck(void)
 {
+    prof_kb_cancel(NULL);
     d.view = VIEW_DECK;
     d.card_bt = NULL;
     d.card_presets = NULL;
     d.lbl_setup_bt = NULL;
     d.kb = NULL;
-    d.prof_box = NULL;
     memset(d.keys, 0, sizeof(d.keys));
 
     const deck_profile_t *p = deck_profiles_get(d.profile_idx);
@@ -1123,6 +1125,7 @@ static void deck_create(lv_obj_t *parent)
 
 static void deck_destroy(void)
 {
+    prof_kb_cancel(NULL);
     lv_async_call_cancel(open_profiles_async, NULL);
     lv_async_call_cancel(open_setup_async, NULL);
     lv_async_call_cancel(open_editor_async, NULL);

@@ -449,7 +449,7 @@ lv_obj_t *ui_card_create(lv_obj_t *parent, const char *title)
 
 void ui_toast_show(const char *text)
 {
-    notif_shade_push(LV_SYMBOL_BELL, "Hub", text, true);
+    island_message(LV_SYMBOL_BELL, text);
 }
 
 static lv_obj_t *night;         // takes the wake-up touch, so it does not press anything

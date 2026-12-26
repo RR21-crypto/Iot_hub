@@ -34,7 +34,6 @@ static int unread_cnt;
 
 static lv_obj_t *shade;
 static lv_obj_t *bg_img;
-static lv_obj_t *tint_obj;
 static lv_obj_t *lbl_header;
 static lv_obj_t *lbl_count;
 static lv_obj_t *btn_clear;
@@ -94,7 +93,6 @@ static void style_chrome(void)
         return;
     }
     const ui_palette_t *p = ui_palette();
-    bool night = ui_night_is_enabled();
     const lv_image_dsc_t *wall = ui_soft_wall();
     if (wall) {
         lv_image_set_src(bg_img, wall);
@@ -103,11 +101,9 @@ static void style_chrome(void)
         lv_obj_add_flag(bg_img, LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_set_style_bg_color(shade, lv_color_hex(p->bg), 0);
-    lv_obj_set_style_bg_color(tint_obj, lv_color_hex(night ? 0x0B151B : 0xEFF5F6), 0);
-    lv_obj_set_style_bg_opa(tint_obj, night ? LV_OPA_70 : LV_OPA_50, 0);
     lv_obj_set_style_text_color(lbl_header, lv_color_hex(p->text), 0);
     lv_obj_set_style_text_color(lbl_count, lv_color_hex(p->text_dim), 0);
-    lv_obj_set_style_bg_color(btn_clear, lv_color_hex(count > 0 ? p->track : p->track), 0);
+    lv_obj_set_style_bg_color(btn_clear, lv_color_hex(p->track), 0);
     lv_obj_set_style_text_color(btn_clear, lv_color_hex(count > 0 ? p->text : p->text_dim), 0);
 }
 
@@ -179,11 +175,11 @@ static void rebuild_list(void)
         lv_obj_remove_style_all(card);
         lv_obj_set_width(card, lv_pct(100));
         lv_obj_set_height(card, LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_color(card, lv_color_hex(p->glass_bg), 0);
-        lv_obj_set_style_bg_opa(card, night ? LV_OPA_90 : LV_OPA_80, 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(p->surface), 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(card, 1, 0);
-        lv_obj_set_style_border_color(card, lv_color_hex(p->glass_border), 0);
-        lv_obj_set_style_border_opa(card, night ? LV_OPA_30 : LV_OPA_70, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(night ? p->track : p->glass_border), 0);
+        lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(card, 18, 0);
         lv_obj_set_style_pad_hor(card, 14, 0);
         lv_obj_set_style_pad_ver(card, 12, 0);
@@ -258,12 +254,6 @@ void notif_shade_create(void)
     lv_obj_set_pos(bg_img, 0, 0);
     lv_obj_add_flag(bg_img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(bg_img, LV_OBJ_FLAG_CLICKABLE);
-
-    tint_obj = lv_obj_create(shade);
-    lv_obj_remove_style_all(tint_obj);
-    lv_obj_set_size(tint_obj, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_set_pos(tint_obj, 0, 0);
-    lv_obj_remove_flag(tint_obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *head = lv_obj_create(shade);
     lv_obj_remove_style_all(head);

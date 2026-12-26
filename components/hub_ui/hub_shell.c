@@ -54,6 +54,7 @@ static lv_obj_t *create_app_screen(const char *title, bool fullscreen, lv_obj_t 
 static void switch_begin(bool opening)
 {
     if (!opening) {
+        gestures_set_game_mode(false);
         recents_capture();
     }
     motion_reveal_begin();

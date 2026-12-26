@@ -55,6 +55,7 @@ static const char *icon_from_name(const char *name)
     if (strcasecmp(name, "ok") == 0)         return LV_SYMBOL_OK;
     if (strcasecmp(name, "down") == 0)       return LV_SYMBOL_DOWNLOAD;
     if (strcasecmp(name, "plus") == 0)       return LV_SYMBOL_PLUS;
+    if (strcasecmp(name, "warning") == 0)    return LV_SYMBOL_WARNING;
     return LV_SYMBOL_SETTINGS;
 }
 
@@ -77,6 +78,7 @@ static const char *name_from_icon(const char *sym)
     if (strcmp(sym, LV_SYMBOL_OK) == 0)         return "ok";
     if (strcmp(sym, LV_SYMBOL_DOWNLOAD) == 0)   return "down";
     if (strcmp(sym, LV_SYMBOL_PLUS) == 0)       return "plus";
+    if (strcmp(sym, LV_SYMBOL_WARNING) == 0)    return "warning";
     return "build";
 }
 

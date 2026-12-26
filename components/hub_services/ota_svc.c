@@ -85,7 +85,7 @@ static pin_result_t verify_pin_query(httpd_req_t *req)
         return PIN_LOCKED;
     }
 
-    char query[128], value[8];
+    char query[320], value[8];
     bool match = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK
                  && httpd_query_key_value(query, "code", value, sizeof(value)) == ESP_OK
                  && strlen(value) == 4
@@ -636,6 +636,7 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
     FILE *f = buf ? fopen(tmp, "wb") : NULL;
     esp_err_t err = ESP_OK;
     size_t rem = (size_t)req->content_len;
+    int retries = 0;
     if (!buf || !f) {
         err = ESP_ERR_NO_MEM;
     }
@@ -643,12 +644,13 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
         size_t chunk = rem < OTA_BUF_SIZE ? rem : OTA_BUF_SIZE;
         int n = httpd_req_recv(req, (char *)buf, chunk);
         if (n <= 0) {
-            if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (n == HTTPD_SOCK_ERR_TIMEOUT && ++retries <= OTA_RECV_RETRIES) {
                 continue;
             }
             err = ESP_FAIL;
             break;
         }
+        retries = 0;
         if (fwrite(buf, 1, (size_t)n, f) != (size_t)n) {
             err = ESP_FAIL;
             break;
@@ -656,10 +658,10 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
         rem -= (size_t)n;
     }
     if (f) {
-        if (err == ESP_OK && (fflush(f) != 0 || ferror(f) != 0)) {
+        bool flush_ok = (err == ESP_OK) && (fflush(f) == 0) && (ferror(f) == 0);
+        if (fclose(f) != 0 || !flush_ok) {
             err = ESP_FAIL;
         }
-        fclose(f);
     }
     free(buf);
     if (err == ESP_OK) {
@@ -678,7 +680,7 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
         return httpd_resp_sendstr(req, "SD write failed.");
     }
     ESP_LOGI(TAG, "uploaded %s (%d B) to MicroSD", dest, req->content_len);
-    hub_events_post(HUB_EVT_SD_CHANGED, 0);
+    hub_events_post(HUB_EVT_SD_CHANGED, SD_STATE_MOUNTED);
     return httpd_resp_sendstr(req, "OK");
 }
 
@@ -697,8 +699,10 @@ static void url_decode_into(const char *src, char *dst, size_t dst_sz)
             char hex[3] = { src[i + 1], src[i + 2], 0 };
             char *end = NULL;
             unsigned long v = strtoul(hex, &end, 16);
-            if (end == hex + 2 && v >= 0x20 && v <= 0x7E) {
-                dst[j++] = (char)v;
+            if (end == hex + 2) {
+                if (v >= 0x20 && v <= 0x7E) {
+                    dst[j++] = (char)v;
+                }
                 i += 2;
             }
         } else if ((unsigned char)src[i] >= 0x20) {
@@ -738,8 +742,8 @@ static esp_err_t notify_post(httpd_req_t *req)
         return httpd_resp_sendstr(req, "Message empty or too long.");
     }
 
-    char raw_title[64] = { 0 };
-    char query[160];
+    char raw_title[128] = { 0 };
+    char query[320];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
         httpd_query_key_value(query, "title", raw_title, sizeof(raw_title));
     }
@@ -750,15 +754,17 @@ static esp_err_t notify_post(httpd_req_t *req)
         want = sizeof(body_buf) - 1;
     }
     size_t got = 0;
+    int retries = 0;
     while (got < want) {
         int n = httpd_req_recv(req, body_buf + got, want - got);
         if (n <= 0) {
-            if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (n == HTTPD_SOCK_ERR_TIMEOUT && ++retries <= OTA_RECV_RETRIES) {
                 continue;
             }
-            httpd_resp_set_status(req, "500 Internal Server Error");
-            return httpd_resp_sendstr(req, "Read failed.");
+            httpd_resp_set_status(req, "408 Request Timeout");
+            return httpd_resp_sendstr(req, "Read timed out.");
         }
+        retries = 0;
         got += (size_t)n;
     }
     body_buf[got] = '\0';
