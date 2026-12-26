@@ -1,0 +1,5 @@
+config ANNA_APP_NOTES
+    bool "Enable Notes app"
+    default y
+    help
+        Simple text notes stored in /user LittleFS.

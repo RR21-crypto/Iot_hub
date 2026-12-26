@@ -1,0 +1,217 @@
+/*
+ * Edge gestures. See gestures.h.
+ */
+#include <stdlib.h>
+#include "app_sm.h"
+#include "ui/gestures.h"
+#include "ui/quick_panel.h"
+#include "ui/recents.h"
+#include "ui/ui_common.h"
+
+#define POLL_MS         16
+#define EDGE_TOP        44          // where a swipe has to start
+#define EDGE_BOTTOM     44          // generous thumb zone above the bottom bezel
+#define EDGE_SIDE       24
+#define DIST_VERTICAL   32          // how far it has to go
+#define DIST_BACK       60
+#define BUBBLE          48
+#define HOLD_MS         220         // finger rests this long after swiping up: recent apps
+#define HOLD_MOVE       18          // tolerates natural thumb jitter while holding still
+
+typedef enum { EDGE_NONE, TOP, BOTTOM, LEFT, RIGHT } edge_t;
+
+static lv_indev_t *touch;
+static lv_timer_t *timer;           // runs only while a finger that started at an edge is down
+static edge_t edge;
+static lv_point_t start;
+static lv_obj_t *bubble;            // arrow that follows the finger on a back swipe
+static lv_obj_t *up_hint;           // pill that rises with the finger on a bottom swipe
+static bool back_ready;
+static bool up_ready;               // swiped up far enough; letting go now means home
+static lv_point_t rest;             // where the finger rests, and since when
+static uint32_t rest_since;
+
+static void finish(void)
+{
+    edge = EDGE_NONE;
+    lv_timer_pause(timer);
+    lv_obj_add_flag(bubble, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(up_hint, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void up_hint_show(int lift, bool recents)
+{
+    int y = UI_SCREEN_H - 36 - LV_CLAMP(0, lift / 2, 76);
+    lv_obj_set_pos(up_hint, (UI_SCREEN_W - 156) / 2, y);
+    lv_obj_set_style_bg_color(up_hint, lv_color_hex(recents ? UI_COLOR_ACCENT : 0x0E2129), 0);
+    lv_label_set_text(lv_obj_get_child(up_hint, 0), recents ? LV_SYMBOL_LIST "  Recent apps" : LV_SYMBOL_UP "  Home (hold)");
+    lv_obj_remove_flag(up_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(up_hint);
+}
+
+static void back_swipe(int dist, int y)
+{
+    if (dist < 12) {
+        lv_obj_add_flag(bubble, LV_OBJ_FLAG_HIDDEN);
+        back_ready = false;
+        return;
+    }
+    lv_indev_wait_release(touch);   // from here on the app does not see this touch
+    back_ready = dist >= DIST_BACK;
+    int out = LV_MIN(dist, DIST_BACK) * (BUBBLE + 10) / DIST_BACK;
+    lv_obj_set_pos(bubble, edge == LEFT ? out - BUBBLE : UI_SCREEN_W - out,
+                   LV_CLAMP(UI_STATUSBAR_H, start.y - BUBBLE / 2, UI_SCREEN_H - BUBBLE));
+    lv_obj_set_style_bg_opa(bubble, back_ready ? LV_OPA_COVER : LV_OPA_50, 0);
+    lv_label_set_text(lv_obj_get_child(bubble, 0), edge == LEFT ? LV_SYMBOL_LEFT : LV_SYMBOL_RIGHT);
+    lv_obj_remove_flag(bubble, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(bubble);
+}
+
+static void go_home(void)
+{
+    recents_close();
+    if (app_sm_get_state() == APP_STATE_APP) {
+        app_sm_request_close();
+    }
+}
+
+static void poll(lv_timer_t *t)
+{
+    if (lv_indev_get_state(touch) != LV_INDEV_STATE_PRESSED) {
+        bool back = (edge == LEFT || edge == RIGHT) && back_ready;
+        bool home = edge == BOTTOM && up_ready;
+        finish();
+        if (back && recents_is_open()) {
+            recents_close();
+        } else if (back) {
+            app_sm_request_back();
+        } else if (home) {
+            go_home();
+        }
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(touch, &p);
+    int dx = p.x - start.x, dy = p.y - start.y;
+    switch (edge) {
+    case TOP:
+        if (dy > DIST_VERTICAL && dy > abs(dx)) {
+            lv_indev_wait_release(touch);
+            finish();
+            quick_panel_open();
+        }
+        break;
+    case BOTTOM:
+        if (!up_ready && -dy > DIST_VERTICAL && -dy > abs(dx)) {
+            lv_indev_wait_release(touch);
+            up_ready = true;
+            rest = p;
+            rest_since = lv_tick_get();
+            if (quick_panel_is_open()) {
+                finish();
+                quick_panel_close();
+            } else if (!recents_is_open()) {
+                up_hint_show(-dy, false);
+            }
+        } else if (up_ready) {
+            if (!recents_is_open()) {
+                up_hint_show(-dy, false);
+            }
+            if (abs(p.x - rest.x) > HOLD_MOVE || abs(p.y - rest.y) > HOLD_MOVE) {
+                rest = p;
+                rest_since = lv_tick_get();
+            } else if (lv_tick_elaps(rest_since) > HOLD_MS && !recents_is_open()) {
+                finish();
+                lv_refr_now(NULL);          // erase the pill before capturing the app snapshot
+                recents_open();
+            }
+        }
+        break;
+    default:
+        if (lv_obj_has_flag(bubble, LV_OBJ_FLAG_HIDDEN) && abs(dy) > 24 && abs(dy) > abs(dx)) {
+            finish();               // scrolling along the edge
+            break;
+        }
+        back_swipe(edge == LEFT ? dx : -dx, p.y);
+        break;
+    }
+}
+
+static void pressed(lv_event_t *e)
+{
+    if (edge != EDGE_NONE) {
+        return;                     // another finger or input device is already on it
+    }
+    touch = lv_indev_active();
+    lv_indev_get_point(touch, &start);
+    bool panel = quick_panel_is_open();
+    bool app = app_sm_get_state() == APP_STATE_APP || recents_is_open();
+    if (start.y < EDGE_TOP && !panel) {
+        edge = TOP;
+    } else if (start.y >= UI_SCREEN_H - EDGE_BOTTOM) {
+        edge = BOTTOM;
+    } else if (start.x < EDGE_SIDE && app && !panel) {
+        edge = LEFT;
+    } else if (start.x >= UI_SCREEN_W - EDGE_SIDE && app && !panel) {
+        edge = RIGHT;
+    } else {
+        return;
+    }
+    back_ready = false;
+    up_ready = false;
+    lv_timer_resume(timer);
+}
+
+void gestures_watch(lv_indev_t *indev)
+{
+    if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
+        lv_indev_add_event_cb(indev, pressed, LV_EVENT_PRESSED, NULL);
+    }
+}
+
+void gestures_create(void)
+{
+    // Home indicator
+    lv_obj_t *bar = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, 132, 5);
+    lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(bar, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(UI_COLOR_TEXT), 0);
+    lv_obj_set_style_border_opa(bar, LV_OPA_40, 0);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+
+    bubble = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(bubble);
+    lv_obj_set_size(bubble, BUBBLE, BUBBLE);
+    lv_obj_set_style_radius(bubble, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(bubble, lv_color_hex(UI_COLOR_ACCENT), 0);
+    lv_obj_remove_flag(bubble, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(bubble, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *arrow = lv_label_create(bubble);
+    lv_obj_set_style_text_color(arrow, lv_color_white(), 0);
+    lv_obj_set_style_text_font(arrow, &ui_font_20, 0);
+    lv_obj_center(arrow);
+
+    up_hint = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(up_hint);
+    lv_obj_set_size(up_hint, 156, 36);
+    lv_obj_set_style_radius(up_hint, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(up_hint, lv_color_hex(0x0E2129), 0);
+    lv_obj_set_style_bg_opa(up_hint, LV_OPA_90, 0);
+    lv_obj_remove_flag(up_hint, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(up_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *hl = lv_label_create(up_hint);
+    lv_obj_set_style_text_color(hl, lv_color_white(), 0);
+    lv_obj_set_style_text_font(hl, &ui_font_14, 0);
+    lv_obj_center(hl);
+
+    timer = lv_timer_create(poll, POLL_MS, NULL);
+    lv_timer_pause(timer);
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
+        gestures_watch(i);
+    }
+}

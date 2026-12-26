@@ -65,12 +65,19 @@
 #define BSP_LCD_TOUCH_RST     (GPIO_NUM_NC)
 #define BSP_LCD_TOUCH_INT     (GPIO_NUM_16)
 
-/* uSD card */
-#define BSP_SD_D0            (GPIO_NUM_40)
-#define BSP_SD_CMD           (GPIO_NUM_38)
-#define BSP_SD_CLK           (GPIO_NUM_39)
+/* uSD card (Waveshare V3.0 schematic: 1-bit SDMMC; D3/EXIO4 has 10K pull-up HIGH) */
+#define BSP_SD_CLK           (GPIO_NUM_2)
+#define BSP_SD_CMD           (GPIO_NUM_1)
+#define BSP_SD_D0            (GPIO_NUM_4)
 
 #define BSP_IO_EXPANDER_I2C_ADDRESS     (ESP_IO_EXPANDER_I2C_TCA9554_ADDRESS_000)
+
+/* TCA9554 pins (0-based P0..P7 = schematic EXIO1..EXIO8) */
+#define BSP_EXIO_TP_RST      (IO_EXPANDER_PIN_NUM_0)    /* EXIO1 */
+#define BSP_EXIO_BL_EN       (IO_EXPANDER_PIN_NUM_1)    /* EXIO2: active-high backlight on/off */
+#define BSP_EXIO_LCD_RST     (IO_EXPANDER_PIN_NUM_2)    /* EXIO3 */
+#define BSP_EXIO_SD_CS       (IO_EXPANDER_PIN_NUM_3)    /* EXIO4: keep HIGH (10K pull-up) for SDMMC */
+#define BSP_EXIO_BUZZER      (IO_EXPANDER_PIN_NUM_5)    /* EXIO6: active-high buzzer, default OFF */
 
 #define LVGL_BUFFER_HEIGHT          (CONFIG_BSP_DISPLAY_LVGL_BUF_HEIGHT)
 
@@ -291,6 +298,18 @@ void bsp_display_unlock(void);
  * @param[in] rotation Angle of the display rotation
  */
 void bsp_display_rotate(lv_display_t *disp, lv_disp_rotation_t rotation);
+
+/**
+ * @brief Lock ST7701 3-wire SPI commands after boot so shared GPIO 1/2 stay safe for MicroSD.
+ */
+void bsp_display_lock_cmds(void);
+
+bool bsp_display_cmds_locked(void);
+
+/**
+ * @brief Toggle the onboard buzzer (EXIO6 / P5, active-high). Kept OFF by default.
+ */
+esp_err_t bsp_buzzer_set(bool on);
 #endif // BSP_CONFIG_NO_GRAPHIC_LIB == 0
 
 #ifdef __cplusplus

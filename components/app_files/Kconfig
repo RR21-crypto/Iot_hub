@@ -1,0 +1,5 @@
+config ANNA_APP_FILES
+    bool "Enable Files explorer app"
+    default y
+    help
+        File explorer for MicroSD (/sdcard), internal user storage (/user), and assets (/assets).

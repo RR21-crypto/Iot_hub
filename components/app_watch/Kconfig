@@ -1,0 +1,5 @@
+config ANNA_APP_WATCH
+    bool "Enable Clock/Watch app"
+    default y
+    help
+        Digital clock, stopwatch, and countdown timer app.

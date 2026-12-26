@@ -1,4 +1,4 @@
-"""Drive the board from the computer over the USB cable (talks to main/services/dev_console.c).
+"""Drive the board from the computer over the USB cable (talks to components/hub_dev/dev_console.c).
 
 Close the VS Code serial monitor first (only one program can open the port).
 
@@ -58,6 +58,8 @@ def send(s, line, timeout=10.0):
                 return False, out
             out.append(text)
             end = max(end, time.time() + 2.0)      # still talking: wait a bit longer
+    if buf:
+        out.append(f"unfinished line: {buf[-120:]!r}")
     out.append("timeout: no answer from the board (is the new firmware flashed? is the monitor closed?)")
     return False, out
 

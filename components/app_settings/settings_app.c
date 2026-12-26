@@ -1,0 +1,619 @@
+/*
+ * Settings: a menu with one page per topic. WiFi (scan, connect, forget), display and sound,
+ * firmware update over WiFi (OTA), MicroSD and storage, board info.
+ * Every page fits on the screen, so there is no slow full-screen scrolling.
+ */
+#include <stdio.h>
+#include <stdint.h>
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_idf_version.h"
+#include "esp_timer.h"
+#include "bsp/esp-bsp.h"
+#include "app_registry.h"
+#include "hub_config.h"
+#include "i2c/i2c_scan.h"
+#include "services/ota_svc.h"
+#include "services/sd_svc.h"
+#include "services/storage.h"
+#include "services/wifi_svc.h"
+#include "ui/keyboard.h"
+#include "ui/motion.h"
+#include "ui/recents.h"
+#include "ui/ui_common.h"
+#include "ui/ui_sound.h"
+
+typedef enum { PAGE_WIFI, PAGE_DISPLAY, PAGE_UPDATE, PAGE_STORAGE, PAGE_SYSTEM, PAGE_COUNT, PAGE_MENU } page_t;
+
+static lv_obj_t *root;
+static page_t page;
+static lv_obj_t *menu_state[PAGE_COUNT];
+static lv_obj_t *lbl_wifi;
+static lv_obj_t *btn_scan;
+static lv_obj_t *list_aps;
+static lv_obj_t *lbl_update;
+static lv_obj_t *lbl_memory;
+static lv_obj_t *lbl_uptime;
+static lv_obj_t *dialog;            // password dialog, NULL when closed
+static lv_obj_t *ta_password;
+
+static wifi_svc_ap_t aps[WIFI_SVC_MAX_APS];
+static int selected_ap;
+
+static lv_obj_t *info_label_create(lv_obj_t *card)
+{
+    lv_obj_t *lbl = lv_label_create(card);
+    lv_obj_set_width(lbl, lv_pct(100));
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
+    return lbl;
+}
+
+static lv_obj_t *button_create(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_height(btn, 44);
+    lv_obj_set_flex_grow(btn, 1);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, text);
+    lv_obj_center(lbl);
+    return btn;
+}
+
+static lv_obj_t *row_create(lv_obj_t *parent)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_pad_column(row, 12, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    return row;
+}
+
+/* ---------- WiFi ---------- */
+
+static void update_wifi(void)
+{
+    if (page != PAGE_WIFI) {
+        return;
+    }
+    wifi_svc_status_t st;
+    wifi_svc_get_status(&st);
+    switch (st.state) {
+    case WIFI_SVC_NOT_SET:
+        lv_label_set_text(lbl_wifi, "Not connected. Tap Scan.");
+        break;
+    case WIFI_SVC_CONNECTING:
+        lv_label_set_text_fmt(lbl_wifi, "Connecting to %s...", st.ssid);
+        break;
+    case WIFI_SVC_CONNECTED:
+        lv_label_set_text_fmt(lbl_wifi, "Connected: %s\nIP: %s   Signal: %d dBm\nAccess point: %s",
+                              st.ssid, st.ip, st.rssi, st.bssid);
+        break;
+    case WIFI_SVC_OFF:
+        lv_label_set_text(lbl_wifi, "WiFi is off. Turn it on in the Control Center (swipe down from the top).");
+        break;
+    case WIFI_SVC_FAILED:
+        lv_label_set_text_fmt(lbl_wifi, "Failed to join %s: %s\nRetrying...", st.ssid, st.fail_reason);
+        break;
+    }
+}
+
+static void update_ota(void)
+{
+    if (page != PAGE_UPDATE) {
+        return;
+    }
+    wifi_svc_status_t st;
+    wifi_svc_get_status(&st);
+    const char *version = esp_app_get_description()->version;
+    const char *code = ota_svc_code();
+    if (st.state == WIFI_SVC_CONNECTED && code) {
+        lv_label_set_text_fmt(lbl_update, "Version: %s\nOpen in a browser:\nhttp://%s/\nCode: %s",
+                              version, st.ip, code);
+    } else {
+        lv_label_set_text_fmt(lbl_update, "Version: %s\nConnect WiFi to update without a cable.", version);
+    }
+}
+
+static void dialog_close(void)
+{
+    recents_set_private(false);
+    if (dialog) {
+        lv_obj_delete(dialog);
+        dialog = NULL;
+        ta_password = NULL;
+    }
+}
+
+static void dialog_close_async(void *unused)
+{
+    dialog_close();
+}
+
+static void connect_clicked(lv_event_t *e)
+{
+    wifi_svc_connect(aps[selected_ap].ssid, lv_textarea_get_text(ta_password));
+    lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
+    update_wifi();
+    lv_async_call(dialog_close_async, NULL);    // don't delete the dialog inside its own event
+}
+
+static void cancel_clicked(lv_event_t *e)
+{
+    lv_async_call(dialog_close_async, NULL);
+}
+
+static void password_dialog_open(void)
+{
+    recents_set_private(true);
+    // Full-screen panel over the app (under the status bar)
+    dialog = lv_obj_create(lv_obj_get_screen(root));
+    lv_obj_set_size(dialog, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H);
+    lv_obj_set_pos(dialog, 0, UI_STATUSBAR_H);
+    lv_obj_set_style_radius(dialog, 0, 0);
+    lv_obj_set_style_border_width(dialog, 0, 0);
+    lv_obj_set_style_bg_color(dialog, lv_color_hex(UI_COLOR_BG), 0);
+    lv_obj_set_flex_flow(dialog, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(dialog, 10, 0);
+    lv_obj_remove_flag(dialog, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(dialog);
+    lv_label_set_text_fmt(title, LV_SYMBOL_WIFI "  %s", aps[selected_ap].ssid);
+    lv_obj_set_style_text_color(title, lv_color_hex(UI_COLOR_ACCENT), 0);
+
+    ta_password = lv_textarea_create(dialog);
+    lv_obj_set_width(ta_password, lv_pct(100));
+    lv_textarea_set_one_line(ta_password, true);
+    lv_textarea_set_password_mode(ta_password, false);     // easier to type correctly on a small keyboard
+    lv_textarea_set_placeholder_text(ta_password, "Password");
+
+    lv_obj_t *row = row_create(dialog);
+    button_create(row, LV_SYMBOL_CLOSE " Cancel", cancel_clicked);
+    button_create(row, LV_SYMBOL_OK " Connect", connect_clicked);
+
+    lv_obj_t *kb = ui_keyboard_create(dialog, ta_password, LV_SYMBOL_OK);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, lv_obj_get_style_pad_bottom(dialog, 0));
+    lv_obj_add_event_cb(kb, connect_clicked, LV_EVENT_READY, NULL);
+}
+
+static void ap_clicked(lv_event_t *e)
+{
+    selected_ap = (int)(intptr_t)lv_event_get_user_data(e);
+    if (aps[selected_ap].secure) {
+        password_dialog_open();
+    } else {
+        wifi_svc_connect(aps[selected_ap].ssid, "");
+        lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
+        update_wifi();
+    }
+}
+
+static void show_scan_results(void)
+{
+    if (page != PAGE_WIFI) {
+        return;
+    }
+    lv_label_set_text(lv_obj_get_child(btn_scan, 0), LV_SYMBOL_REFRESH " Scan");
+    lv_obj_clean(list_aps);
+    int n = wifi_svc_scan_results(aps, WIFI_SVC_MAX_APS);
+    if (n == 0) {
+        lv_label_set_text(lv_label_create(list_aps), "   No networks found");
+    }
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *item = lv_obj_create(list_aps);
+        lv_obj_remove_style_all(item);
+        lv_obj_set_size(item, lv_pct(100), 54);
+        lv_obj_set_style_bg_color(item, lv_color_hex(UI_COLOR_TRACK), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(item, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_remove_flag(item, LV_OBJ_FLAG_PRESS_LOCK);       // sliding off a row is not a tap
+        lv_obj_add_event_cb(item, ap_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        lv_obj_t *icon = lv_label_create(item);
+        lv_label_set_text(icon, LV_SYMBOL_WIFI);
+        lv_obj_align(icon, LV_ALIGN_LEFT_MID, 18, 0);
+        // Weak networks have a pale icon
+        lv_obj_set_style_text_color(icon, lv_color_hex(aps[i].rssi > -70 ? UI_COLOR_ACCENT : ui_palette()->icon_off), 0);
+        lv_obj_t *name = lv_label_create(item);
+        lv_label_set_text(name, aps[i].ssid);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_size(name, 270, lv_font_get_line_height(&ui_font_20));
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, 58, 0);
+        lv_obj_t *info = lv_label_create(item);
+        lv_label_set_text_fmt(info, "%s%d dBm", aps[i].secure ? "" : "open  ", aps[i].rssi);
+        lv_obj_set_style_text_font(info, &ui_font_14, 0);
+        lv_obj_align(info, LV_ALIGN_RIGHT_MID, -16, 0);
+    }
+    lv_obj_remove_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
+}
+
+static void scan_clicked(lv_event_t *e)
+{
+    if (wifi_svc_scan_start() == ESP_OK) {
+        lv_label_set_text(lv_obj_get_child(btn_scan, 0), "Scanning...");
+    } else {
+        lv_label_set_text(lbl_wifi, "Scan failed, try again in a moment.");
+    }
+}
+
+static void forget_clicked(lv_event_t *e)
+{
+    wifi_svc_forget();
+    update_wifi();
+    update_ota();
+}
+
+static void wifi_page(void)
+{
+    lv_obj_t *wifi = ui_card_create(root, NULL);
+    lbl_wifi = info_label_create(wifi);
+    lv_obj_t *row = row_create(wifi);
+    btn_scan = button_create(row, LV_SYMBOL_REFRESH " Scan", scan_clicked);
+    button_create(row, LV_SYMBOL_TRASH " Forget", forget_clicked);
+    list_aps = motion_scroller_create(root);
+    lv_obj_set_flex_flow(list_aps, LV_FLEX_FLOW_COLUMN);
+    lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
+    update_wifi();
+}
+
+/* ---------- display and sound ---------- */
+
+static void fps_changed(lv_event_t *e)
+{
+    ui_perf_monitor_set(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
+}
+
+static void sound_changed(lv_event_t *e)
+{
+    ui_sound_set_enabled(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
+    ui_sound_beep(1);
+}
+
+static void switch_create(const char *name, const char *hint, bool on, lv_event_cb_t cb)
+{
+    lv_obj_t *card = ui_card_create(root, NULL);
+    lv_obj_t *row = row_create(card);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_label_set_text(lv_label_create(row), name);
+    lv_obj_t *sw = lv_switch_create(row);
+    lv_obj_set_size(sw, 64, 34);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_obj_set_state(sw, LV_STATE_CHECKED, on);
+    lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_t *lbl = info_label_create(card);
+    lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    lv_label_set_text(lbl, hint);
+}
+
+static void display_page(void);
+
+static void rebuild_display_async(void *unused)
+{
+    if (page == PAGE_DISPLAY && root) {
+        lv_obj_clean(root);
+        display_page();
+    }
+}
+
+static void look_mode_clicked(lv_event_t *e)
+{
+    ui_look_mode_t mode = (ui_look_mode_t)(uintptr_t)lv_event_get_user_data(e);
+    ui_look_mode_set(mode);
+    lv_async_call(rebuild_display_async, NULL);
+}
+
+static void display_page(void)
+{
+    // Appearance: Day / Night / Auto (18:00 - 06:00)
+    lv_obj_t *card = ui_card_create(root, NULL);
+    lv_label_set_text(lv_label_create(card), "Appearance");
+    lv_obj_t *row = row_create(card);
+    lv_obj_set_style_pad_column(row, 8, 0);
+    static const char *const labels[] = { "Day", "Night", "Auto" };
+    ui_look_mode_t cur = ui_look_mode_get();
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *btn = lv_button_create(row);
+        lv_obj_set_height(btn, 40);
+        lv_obj_set_flex_grow(btn, 1);
+        lv_obj_set_style_radius(btn, 14, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        bool active = (int)cur == i;
+        lv_obj_set_style_bg_color(btn, lv_color_hex(active ? UI_COLOR_ACCENT : UI_COLOR_TRACK), 0);
+        lv_obj_set_style_text_color(btn, active ? lv_color_white() : lv_color_hex(UI_COLOR_TEXT), 0);
+        lv_obj_add_event_cb(btn, look_mode_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        lv_obj_t *lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, labels[i]);
+        lv_obj_set_style_text_font(lbl, &ui_font_16, 0);
+        lv_obj_center(lbl);
+    }
+    lv_obj_t *hint = info_label_create(card);
+    lv_obj_set_style_text_font(hint, &ui_font_14, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    lv_label_set_text(hint, "Auto uses Night look from 18:00 to 06:00.");
+
+    switch_create("Sound", "Beeps, for example when a timer is done.", ui_sound_is_enabled(), sound_changed);
+    switch_create("Show FPS / CPU", "Bottom left: frames per second and CPU load.", ui_perf_monitor_get(), fps_changed);
+}
+
+/* ---------- update ---------- */
+
+static void update_page(void)
+{
+    lbl_update = info_label_create(ui_card_create(root, NULL));
+    update_ota();
+}
+
+/* ---------- storage ---------- */
+
+static void storage_label_create(lv_obj_t *card, storage_area_t area, const char *name)
+{
+    size_t total, used;
+    if (storage_get_usage(area, &total, &used) == ESP_OK) {
+        lv_label_set_text_fmt(info_label_create(card), "%s: %u of %u KB used", name,
+                              (unsigned)(used / 1024), (unsigned)(total / 1024));
+    }
+}
+
+static void storage_page(void)
+{
+    lv_obj_t *inside = ui_card_create(root, "Inside");
+    storage_label_create(inside, STORAGE_ASSETS, "Assets");
+    storage_label_create(inside, STORAGE_USER, "User data");
+
+    lv_obj_t *card = ui_card_create(root, "MicroSD");
+    sd_status_t sd;
+    sd_svc_get_status(&sd);
+    if (sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY) {
+        lv_label_set_text_fmt(info_label_create(card), "%u of %u MB free (%u kHz)",
+                              (unsigned)(sd.free_bytes / (1024 * 1024)), (unsigned)(sd.total_bytes / (1024 * 1024)),
+                              (unsigned)sd.freq_khz);
+    } else {
+        lv_label_set_text(info_label_create(card), sd_state_name(sd.state));
+    }
+}
+
+/* ---------- system info ---------- */
+
+static void update_system(void)
+{
+    if (page != PAGE_SYSTEM) {
+        return;
+    }
+    uint32_t s = (uint32_t)(esp_timer_get_time() / 1000000);
+    lv_label_set_text_fmt(lbl_memory, "RAM: %u KB free\nPSRAM: %u KB free",
+                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    lv_label_set_text_fmt(lbl_uptime, "Uptime: %02u:%02u:%02u",
+                          (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
+}
+
+static void system_page(void)
+{
+    lv_obj_t *sys = ui_card_create(root, NULL);
+    lv_label_set_text_fmt(info_label_create(sys), "Firmware %s\nESP-IDF %s",
+                          esp_app_get_description()->version, esp_get_idf_version());
+    lbl_memory = info_label_create(sys);
+    lbl_uptime = info_label_create(sys);
+    lv_label_set_text_fmt(info_label_create(sys), "Crash dump: %s", storage_has_coredump() ? "stored" : "none");
+
+    // Live I2C scan: shows what answers on the bus right now
+    lv_obj_t *i2c = ui_card_create(root, "I2C devices");
+    uint8_t devices[I2C_MAX_DEVICES];
+    size_t n = i2c_scan(bsp_i2c_get_handle(), devices, I2C_MAX_DEVICES);
+    char text[I2C_TEXT_LEN];
+    i2c_scan_format(devices, n > I2C_MAX_DEVICES ? I2C_MAX_DEVICES : n, text, sizeof(text));
+    lv_obj_t *lbl = info_label_create(i2c);
+    lv_obj_set_style_text_font(lbl, &ui_font_16, 0);
+    lv_label_set_text(lbl, text);
+    update_system();
+}
+
+/* ---------- menu ---------- */
+
+static const struct {
+    const char *icon;
+    const char *name;
+    uint32_t color;
+    void (*build)(void);
+} pages[PAGE_COUNT] = {
+    [PAGE_WIFI]    = { LV_SYMBOL_WIFI, "WiFi", 0x3585AD, wifi_page },
+    [PAGE_DISPLAY] = { LV_SYMBOL_EYE_OPEN, "Display and sound", 0xB8643C, display_page },
+    [PAGE_UPDATE]  = { LV_SYMBOL_DOWNLOAD, "Update", 0x4F8446, update_page },
+    [PAGE_STORAGE] = { LV_SYMBOL_SD_CARD, "Storage", 0xB9831F, storage_page },
+    [PAGE_SYSTEM]  = { LV_SYMBOL_SETTINGS, "System", 0x68787F, system_page },
+};
+
+static void update_menu(void)
+{
+    if (page != PAGE_MENU) {
+        return;
+    }
+    wifi_svc_status_t st;
+    wifi_svc_get_status(&st);
+    sd_status_t sd;
+    sd_svc_get_status(&sd);
+    ui_look_mode_t lm = ui_look_mode_get();
+    const char *disp_text = lm == UI_LOOK_NIGHT ? (ui_sound_is_enabled() ? "Night, sound" : "Night, muted")
+                          : lm == UI_LOOK_AUTO  ? (ui_sound_is_enabled() ? "Auto, sound" : "Auto, muted")
+                                                : (ui_sound_is_enabled() ? "Sound on" : "Muted");
+    const char *text[PAGE_COUNT] = {
+        [PAGE_WIFI] = st.state == WIFI_SVC_CONNECTED ? st.ssid
+                      : st.state == WIFI_SVC_OFF     ? "Off"
+                      : st.state == WIFI_SVC_NOT_SET ? "Not connected"
+                                                     : "Connecting...",
+        [PAGE_DISPLAY] = disp_text,
+        [PAGE_UPDATE] = esp_app_get_description()->version,
+        [PAGE_STORAGE] = sd.state == SD_STATE_MOUNTED ? "MicroSD ready" : "No MicroSD",
+        [PAGE_SYSTEM] = "Memory, I2C",
+    };
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        if (lv_strcmp(lv_label_get_text(menu_state[i]), text[i]) != 0) {
+            lv_label_set_text(menu_state[i], text[i]);
+        }
+    }
+}
+
+static void show_page(void *arg)
+{
+    page = (page_t)(uintptr_t)arg;
+    motion_reveal_begin();
+    lv_obj_clean(root);
+    ui_app_title_set(root, pages[page].name);
+    pages[page].build();
+    motion_reveal_side(true);
+}
+
+static void item_clicked(lv_event_t *e)
+{
+    lv_async_call(show_page, lv_event_get_user_data(e));    // not inside its own event: the menu gets deleted
+}
+
+static void show_menu(void)
+{
+    page = PAGE_MENU;
+    lv_obj_clean(root);
+    ui_app_title_set(root, "Settings");
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        lv_obj_t *item = lv_obj_create(root);
+        ui_glass_style(item);
+        lv_obj_set_size(item, lv_pct(100), 67);
+        lv_obj_set_style_pad_all(item, 0, 0);
+        lv_obj_set_style_bg_opa(item, LV_OPA_90, LV_STATE_PRESSED);
+        lv_obj_remove_flag(item, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(item, item_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+
+        lv_obj_t *chip = lv_obj_create(item);
+        lv_obj_remove_style_all(chip);
+        lv_obj_set_size(chip, 44, 44);
+        lv_obj_align(chip, LV_ALIGN_LEFT_MID, 12, 0);
+        lv_obj_set_style_radius(chip, 14, 0);
+        lv_obj_set_style_bg_color(chip, lv_color_hex(pages[i].color), 0);
+        lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_color(chip, lv_color_white(), 0);
+        lv_obj_remove_flag(chip, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *icon = lv_label_create(chip);
+        lv_label_set_text(icon, pages[i].icon);
+        lv_obj_center(icon);
+
+        lv_obj_t *name = lv_label_create(item);
+        lv_label_set_text(name, pages[i].name);
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, 70, 0);
+
+        lv_obj_t *arrow = lv_label_create(item);
+        lv_label_set_text(arrow, LV_SYMBOL_RIGHT);
+        lv_obj_set_style_text_font(arrow, &ui_font_16, 0);
+        lv_obj_set_style_text_color(arrow, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, -14, 0);
+
+        menu_state[i] = lv_label_create(item);
+        lv_label_set_text(menu_state[i], "");
+        lv_obj_set_style_text_font(menu_state[i], &ui_font_16, 0);
+        lv_obj_set_style_text_color(menu_state[i], lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        lv_obj_align(menu_state[i], LV_ALIGN_RIGHT_MID, -38, 0);
+    }
+    update_menu();
+}
+
+/* ---------- app callbacks ---------- */
+
+static void settings_create(lv_obj_t *parent)
+{
+    root = parent;
+    dialog = NULL;
+    lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(parent, 8, 0);
+    const char *topic = ui_settings_take_page();
+    if (topic) {
+        page_t target = PAGE_MENU;
+        if (lv_strcmp(topic, "wifi") == 0) {
+            target = PAGE_WIFI;
+        } else if (lv_strcmp(topic, "display") == 0) {
+            target = PAGE_DISPLAY;
+        } else if (lv_strcmp(topic, "storage") == 0) {
+            target = PAGE_STORAGE;
+        } else if (lv_strcmp(topic, "update") == 0) {
+            target = PAGE_UPDATE;
+        } else if (lv_strcmp(topic, "system") == 0) {
+            target = PAGE_SYSTEM;
+        }
+        if (target != PAGE_MENU) {
+            page = target;
+            ui_app_title_set(root, pages[page].name);
+            pages[page].build();
+            return;
+        }
+    }
+    show_menu();
+}
+
+static void settings_destroy(void)
+{
+    recents_set_private(false);
+    lv_async_call_cancel(dialog_close_async, NULL);
+    lv_async_call_cancel(rebuild_display_async, NULL);
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        lv_async_call_cancel(show_page, (void *)(uintptr_t)i);
+    }
+    dialog = NULL;      // deleted together with the screen
+}
+
+static void settings_tick(void)
+{
+    update_menu();
+    update_wifi();
+    update_ota();
+    update_system();
+}
+
+static void settings_event(hub_event_id_t event, int arg)
+{
+    (void)arg;
+    switch (event) {
+    case HUB_EVT_WIFI_SCAN_DONE:
+        show_scan_results();
+        break;
+    case HUB_EVT_WIFI_UP:
+    case HUB_EVT_WIFI_DOWN:
+        settings_tick();
+        break;
+    default:
+        break;
+    }
+}
+
+static bool settings_back(void)
+{
+    if (dialog) {
+        dialog_close();
+    } else if (page != PAGE_MENU) {
+        motion_reveal_begin();
+        show_menu();
+        motion_reveal_side(false);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+HUB_APP_ICON(app_icon, settings);
+
+static const app_desc_t settings_app = {
+    .name = "Settings",
+    .icon = LV_SYMBOL_SETTINGS,
+    .icon_img = &app_icon,
+    .color = 0x68787F,
+    .order = 90,
+    .dock = 4,
+    .dock_only = true,
+    .create = settings_create,
+    .destroy = settings_destroy,
+    .on_back = settings_back,
+    .on_tick = settings_tick,
+    .on_event = settings_event,
+};
+HUB_REGISTER_APP(settings_app);

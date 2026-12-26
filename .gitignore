@@ -2,6 +2,8 @@
 build/
 managed_components/
 sdkconfig.old
+# Generated from sdkconfig.defaults
+sdkconfig
 
 # Editor / machine-specific settings
 .vscode/
