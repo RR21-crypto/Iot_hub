@@ -214,6 +214,10 @@ static const char page_fmt[] =
     "<h1>" APP_DISPLAY_NAME "</h1><p>Version: <b>%s</b></p>"
     "<p>4-digit PIN (Settings &gt; Update or Store &gt; Editions):</p>"
     "<input id='c' inputmode='numeric' maxlength='4' placeholder='0000'>"
+    "<div class='box'><h2>Send Notification</h2>"
+    "<input id='nt' maxlength='24' placeholder='Title (e.g. Phone, WA)'>"
+    "<input id='nb' maxlength='100' placeholder='Message to display on board'>"
+    "<button onclick='sendn()'>Send Notification</button><p id='ns'></p></div>"
     "<div class='box'><h2>Upload to MicroSD</h2>"
     "<select id='d'><option value='gallery'>Gallery (/sdcard/anna/gallery)</option>"
     "<option value='packs'>Stream Deck Packs (/sdcard/anna/packs)</option>"
@@ -241,6 +245,12 @@ static const char page_fmt[] =
     "for(var i=0;i<fs.length;i++){s.textContent='Uploading '+fs[i].name+' ('+(i+1)+'/'+fs.length+')...';"
     "var r=await fetch('/sd-upload?code='+c+'&dir='+d+'&name='+encodeURIComponent(fs[i].name),{method:'POST',body:fs[i]});"
     "if(!r.ok){s.textContent=await r.text();return}}s.textContent='Uploaded '+fs.length+' file(s) to MicroSD!';}"
+    "async function sendn(){var c=document.getElementById('c').value,t=document.getElementById('nt').value||'Phone',"
+    "b=document.getElementById('nb').value,s=document.getElementById('ns');"
+    "if(!b){s.textContent='Enter a message first';return}"
+    "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
+    "var r=await fetch('/notify?code='+c+'&title='+encodeURIComponent(t),{method:'POST',body:b});"
+    "s.textContent=r.ok?'Notification sent!':await r.text();}"
     "</script></body></html>";
 
 static esp_err_t page_get(httpd_req_t *req)
@@ -672,6 +682,103 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "OK");
 }
 
+static portMUX_TYPE notify_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool notify_pending;
+static char notify_title[28];
+static char notify_body[112];
+
+static void url_decode_into(const char *src, char *dst, size_t dst_sz)
+{
+    size_t j = 0;
+    for (size_t i = 0; src[i] && j + 1 < dst_sz; i++) {
+        if (src[i] == '+') {
+            dst[j++] = ' ';
+        } else if (src[i] == '%' && src[i + 1] && src[i + 2]) {
+            char hex[3] = { src[i + 1], src[i + 2], 0 };
+            char *end = NULL;
+            unsigned long v = strtoul(hex, &end, 16);
+            if (end == hex + 2 && v >= 0x20 && v <= 0x7E) {
+                dst[j++] = (char)v;
+                i += 2;
+            }
+        } else if ((unsigned char)src[i] >= 0x20) {
+            dst[j++] = src[i];
+        }
+    }
+    dst[j] = '\0';
+}
+
+bool ota_svc_take_notify(char *title, size_t title_sz, char *body, size_t body_sz)
+{
+    bool got = false;
+    portENTER_CRITICAL(&notify_lock);
+    if (notify_pending) {
+        strlcpy(title, notify_title, title_sz);
+        strlcpy(body, notify_body, body_sz);
+        notify_pending = false;
+        got = true;
+    }
+    portEXIT_CRITICAL(&notify_lock);
+    return got;
+}
+
+static esp_err_t notify_post(httpd_req_t *req)
+{
+    pin_result_t pin = verify_pin_query(req);
+    if (pin == PIN_LOCKED) {
+        httpd_resp_set_status(req, "429 Too Many Requests");
+        return httpd_resp_sendstr(req, "Too many wrong PINs. Wait 30 s.");
+    }
+    if (pin == PIN_WRONG) {
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_sendstr(req, "Wrong PIN.");
+    }
+    if (req->content_len <= 0 || req->content_len > 256) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Message empty or too long.");
+    }
+
+    char raw_title[64] = { 0 };
+    char query[160];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        httpd_query_key_value(query, "title", raw_title, sizeof(raw_title));
+    }
+
+    char body_buf[112] = { 0 };
+    size_t want = (size_t)req->content_len;
+    if (want >= sizeof(body_buf)) {
+        want = sizeof(body_buf) - 1;
+    }
+    size_t got = 0;
+    while (got < want) {
+        int n = httpd_req_recv(req, body_buf + got, want - got);
+        if (n <= 0) {
+            if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+                continue;
+            }
+            httpd_resp_set_status(req, "500 Internal Server Error");
+            return httpd_resp_sendstr(req, "Read failed.");
+        }
+        got += (size_t)n;
+    }
+    body_buf[got] = '\0';
+
+    char decoded_title[28];
+    url_decode_into(raw_title, decoded_title, sizeof(decoded_title));
+    if (!decoded_title[0]) {
+        strlcpy(decoded_title, "Phone", sizeof(decoded_title));
+    }
+
+    portENTER_CRITICAL(&notify_lock);
+    strlcpy(notify_title, decoded_title, sizeof(notify_title));
+    strlcpy(notify_body, body_buf, sizeof(notify_body));
+    notify_pending = true;
+    portEXIT_CRITICAL(&notify_lock);
+
+    hub_events_post(HUB_EVT_NOTIFY, 0);
+    return httpd_resp_sendstr(req, "OK");
+}
+
 /* ---------- Public API & console ---------- */
 
 esp_err_t ota_svc_start(void)
@@ -690,10 +797,12 @@ esp_err_t ota_svc_start(void)
     const httpd_uri_t check = { .uri = "/check", .method = HTTP_GET, .handler = check_get };
     const httpd_uri_t update = { .uri = "/update", .method = HTTP_POST, .handler = update_post };
     const httpd_uri_t sd_up = { .uri = "/sd-upload", .method = HTTP_POST, .handler = sd_upload_post };
+    const httpd_uri_t notif = { .uri = "/notify", .method = HTTP_POST, .handler = notify_post };
     httpd_register_uri_handler(server, &page);
     httpd_register_uri_handler(server, &check);
     httpd_register_uri_handler(server, &update);
     httpd_register_uri_handler(server, &sd_up);
+    httpd_register_uri_handler(server, &notif);
     ESP_LOGI(TAG, "signed OTA & SD upload server started");
     return ESP_OK;
 }

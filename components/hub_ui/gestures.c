@@ -5,6 +5,7 @@
 #include "app_sm.h"
 #include "ui/gestures.h"
 #include "ui/launcher.h"
+#include "ui/notif_shade.h"
 #include "ui/quick_panel.h"
 #include "ui/recents.h"
 #include "ui/ui_common.h"
@@ -30,6 +31,7 @@ static lv_obj_t *bubble;            // arrow that follows the finger on a back s
 static lv_obj_t *up_hint;           // pill that rises with the finger on a bottom swipe
 static bool back_ready;
 static bool up_ready;               // swiped up far enough; letting go now means home
+static bool game_mode;              // fullscreen game: narrow center bottom swipe, no side edge-back
 static lv_point_t rest;             // where the finger rests, and since when
 static uint32_t rest_since;
 
@@ -83,7 +85,9 @@ static void poll(lv_timer_t *t)
         bool back = (edge == LEFT || edge == RIGHT) && back_ready;
         bool home = edge == BOTTOM && up_ready;
         finish();
-        if (back && recents_is_open()) {
+        if (back && notif_shade_is_open()) {
+            notif_shade_close();
+        } else if (back && recents_is_open()) {
             recents_close();
         } else if (back) {
             app_sm_request_back();
@@ -99,19 +103,30 @@ static void poll(lv_timer_t *t)
     case TOP:
         if (dy > DIST_VERTICAL && dy > abs(dx)) {
             lv_indev_wait_release(touch);
+            int sx = start.x;
             finish();
-            quick_panel_open();
+            if (sx < UI_SCREEN_W / 2) {
+                notif_shade_open();
+            } else {
+                quick_panel_open();
+            }
         }
         break;
-    case BOTTOM:
-        if (!up_ready && -dy > DIST_VERTICAL && -dy > abs(dx)) {
+    case BOTTOM: {
+        bool shade_open = notif_shade_is_open();
+        bool panel_open = quick_panel_is_open();
+        int need_up = (game_mode && !panel_open && !shade_open && !recents_is_open()) ? 72 : DIST_VERTICAL;
+        if (!up_ready && -dy > need_up && -dy > abs(dx)) {
             lv_indev_wait_release(touch);
             up_ready = true;
             rest = p;
             rest_since = lv_tick_get();
-            if (quick_panel_is_open()) {
+            if (panel_open) {
                 finish();
                 quick_panel_close();
+            } else if (shade_open) {
+                finish();
+                notif_shade_close();
             } else if (!recents_is_open()) {
                 up_hint_show(-dy, false);
             }
@@ -129,6 +144,7 @@ static void poll(lv_timer_t *t)
             }
         }
         break;
+    }
     case HOME_SWIPE:
         if (abs(dx) >= DIST_HOME_SWIPE && abs(dx) > abs(dy)) {
             lv_indev_wait_release(touch);
@@ -160,15 +176,19 @@ static void pressed(lv_event_t *e)
     }
     touch = lv_indev_active();
     lv_indev_get_point(touch, &start);
-    bool panel = quick_panel_is_open();
-    bool app = app_sm_get_state() == APP_STATE_APP || recents_is_open();
+    bool panel = quick_panel_is_open() || notif_shade_is_open();
+    bool app = app_sm_get_state() == APP_STATE_APP || recents_is_open() || notif_shade_is_open();
+    bool in_game = game_mode && app_sm_get_state() == APP_STATE_APP && !panel && !recents_is_open();
+    bool hit_bottom = in_game
+        ? (start.y >= UI_SCREEN_H - 22 && start.x >= 165 && start.x <= 315)
+        : (start.y >= UI_SCREEN_H - EDGE_BOTTOM);
     if (start.y < EDGE_TOP && !panel) {
         edge = TOP;
-    } else if (start.y >= UI_SCREEN_H - EDGE_BOTTOM) {
+    } else if (hit_bottom) {
         edge = BOTTOM;
-    } else if (start.x < EDGE_SIDE && app && !panel) {
+    } else if (start.x < EDGE_SIDE && app && !quick_panel_is_open() && !in_game) {
         edge = LEFT;
-    } else if (start.x >= UI_SCREEN_W - EDGE_SIDE && app && !panel) {
+    } else if (start.x >= UI_SCREEN_W - EDGE_SIDE && app && !quick_panel_is_open() && !in_game) {
         edge = RIGHT;
     } else if (!app && !panel && launcher_can_swipe()) {
         edge = HOME_SWIPE;
@@ -178,6 +198,11 @@ static void pressed(lv_event_t *e)
     back_ready = false;
     up_ready = false;
     lv_timer_resume(timer);
+}
+
+void gestures_set_game_mode(bool on)
+{
+    game_mode = on;
 }
 
 void gestures_watch(lv_indev_t *indev)

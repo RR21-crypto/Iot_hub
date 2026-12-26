@@ -6,6 +6,7 @@
 #include "bsp/esp-bsp.h"
 #include "ui/island.h"
 #include "ui/launcher.h"
+#include "ui/notif_shade.h"
 #include "ui/quick_panel.h"
 #include "ui/recents.h"
 #include "ui/ridge.h"
@@ -14,6 +15,7 @@
 
 #define NVS_NAMESPACE   "ui"
 #define NVS_KEY_NIGHT   "night"
+#define NVS_KEY_SLEEP   "sleep_s"
 
 static const char *TAG = "ui_common";
 
@@ -55,6 +57,7 @@ static const ui_palette_t palettes[2] = {
 static bool night_mode;
 static ui_look_mode_t look_mode = UI_LOOK_DAY;
 static int last_hour = -1;
+static uint16_t screen_timeout_s = 0;
 static char pending_settings_page[16];
 static bool perf_shown;
 static lv_image_dsc_t *soft_wall;       // blurred wallpaper behind every app
@@ -123,6 +126,7 @@ static void soft_wall_ready(lv_image_dsc_t *img)
         lv_obj_set_style_bg_image_src(act, soft_wall, 0);
     }
     recents_apply_theme();
+    notif_shade_apply_theme();
     ridge_image_free(old);
 }
 
@@ -153,6 +157,10 @@ void ui_common_init(void)
         nvs_get_u8(nvs, NVS_KEY_NIGHT, &saved);
         if (saved <= UI_LOOK_AUTO) {
             look_mode = (ui_look_mode_t)saved;
+        }
+        uint16_t sleep_saved = 0;
+        if (nvs_get_u16(nvs, NVS_KEY_SLEEP, &sleep_saved) == ESP_OK) {
+            screen_timeout_s = sleep_saved;
         }
         nvs_close(nvs);
     }
@@ -196,6 +204,7 @@ static void apply_night_state(bool on)
     soft_wall_request();
     launcher_apply_theme();
     quick_panel_apply_theme();
+    notif_shade_apply_theme();
     recents_apply_theme();
 }
 
@@ -440,7 +449,7 @@ lv_obj_t *ui_card_create(lv_obj_t *parent, const char *title)
 
 void ui_toast_show(const char *text)
 {
-    island_message(LV_SYMBOL_BELL, text);
+    notif_shade_push(LV_SYMBOL_BELL, "Hub", text, true);
 }
 
 static lv_obj_t *night;         // takes the wake-up touch, so it does not press anything
@@ -476,5 +485,39 @@ void ui_screen_wake(void)
         lv_obj_delete_async(night);
         night = NULL;
         bsp_display_backlight_on();
+        lv_display_trigger_activity(NULL);
+    }
+}
+
+bool ui_screen_is_off(void)
+{
+    return night != NULL;
+}
+
+uint16_t ui_screen_timeout_get(void)
+{
+    return screen_timeout_s;
+}
+
+void ui_screen_timeout_set(uint16_t seconds)
+{
+    screen_timeout_s = seconds;
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) == ESP_OK) {
+        if (nvs_set_u16(nvs, NVS_KEY_SLEEP, seconds) == ESP_OK) {
+            nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    lv_display_trigger_activity(NULL);
+}
+
+void ui_screen_timeout_tick(void)
+{
+    if (screen_timeout_s == 0 || night) {
+        return;
+    }
+    if (lv_display_get_inactive_time(NULL) >= (uint32_t)screen_timeout_s * 1000U) {
+        ui_screen_off();
     }
 }

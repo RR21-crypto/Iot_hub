@@ -1,6 +1,7 @@
 idf_component_register(SRCS "ui_common.c"
                             "statusbar.c"
                             "quick_panel.c"
+                            "notif_shade.c"
                             "launcher.c"
                             "hub_shell.c"
                             "weather_icons.c"

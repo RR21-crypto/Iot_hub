@@ -142,6 +142,17 @@ void ui_screen_off(void);
 
 void ui_screen_wake(void);
 
+bool ui_screen_is_off(void);
+
+/**
+ * @brief Auto screen-off timeout in seconds (0 = never, saved in NVS).
+ */
+uint16_t ui_screen_timeout_get(void);
+
+void ui_screen_timeout_set(uint16_t seconds);
+
+void ui_screen_timeout_tick(void);
+
 /**
  * @brief Glass look for a panel: see-through with a light edge
  */
