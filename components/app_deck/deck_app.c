@@ -30,6 +30,7 @@ typedef enum {
     VIEW_DECK = 0,
     VIEW_SETUP,
     VIEW_EDIT_KEY,
+    VIEW_PROFILES,
 } deck_view_t;
 
 typedef struct {
@@ -44,6 +45,11 @@ static struct {
     int profile_idx;
     deck_view_t view;
     int edit_key_idx;
+    int pending_edit_idx;
+    int rename_prof_idx;        // -1 = new profile, >= 0 = renaming existing
+    lv_obj_t *ta_prof;
+    lv_obj_t *kb_prof;
+    lv_obj_t *prof_box;
 
     // Main deck widgets
     lv_obj_t *lbl_ble;
@@ -113,6 +119,7 @@ static bool state_is_on(const char *val)
 static void show_deck(void);
 static void show_setup(void);
 static void show_key_editor(int key_idx);
+static void show_profiles(void);
 
 /* ---------- live state refresh ---------- */
 
@@ -264,16 +271,14 @@ static void refresh_setup(void)
 
 /* ---------- async view transitions ---------- */
 
-static void next_profile_async(void *unused)
+static void open_profiles_async(void *unused)
 {
     (void)unused;
-    int n = deck_profiles_count();
-    if (n <= 1 || !d.root) {
+    if (!d.root) {
         return;
     }
-    d.profile_idx = (d.profile_idx + 1) % n;
     motion_reveal_begin();
-    show_deck();
+    show_profiles();
     motion_reveal_side(true);
 }
 
@@ -288,14 +293,14 @@ static void open_setup_async(void *unused)
     motion_reveal_side(true);
 }
 
-static void open_editor_async(void *arg)
+static void open_editor_async(void *unused)
 {
+    (void)unused;
     if (!d.root) {
         return;
     }
-    int idx = (int)(intptr_t)arg;
     motion_reveal_begin();
-    show_key_editor(idx);
+    show_key_editor(d.pending_edit_idx);
     motion_reveal_side(true);
 }
 
@@ -323,7 +328,8 @@ static void key_clicked(lv_event_t *e)
     ui_sound_beep(1);
 
     if (dk->kind == DECK_KEY_EMPTY) {
-        lv_async_call(open_editor_async, (void *)(intptr_t)idx);
+        d.pending_edit_idx = idx;
+        lv_async_call(open_editor_async, NULL);
         return;
     }
     if (dk->kind == DECK_KEY_BLE_KEY || dk->kind == DECK_KEY_BLE_MEDIA) {
@@ -356,13 +362,14 @@ static void key_long_pressed(lv_event_t *e)
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     lv_indev_wait_release(lv_indev_active());
     ui_sound_beep(1);
-    lv_async_call(open_editor_async, (void *)(intptr_t)idx);
+    d.pending_edit_idx = idx;
+    lv_async_call(open_editor_async, NULL);
 }
 
-static void next_profile_clicked(lv_event_t *e)
+static void open_profiles_clicked(lv_event_t *e)
 {
     (void)e;
-    lv_async_call(next_profile_async, NULL);
+    lv_async_call(open_profiles_async, NULL);
 }
 
 static void open_setup_clicked(lv_event_t *e)
@@ -523,6 +530,235 @@ static lv_obj_t *small_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
     return btn;
 }
 
+/* ---------- Profiles Manager (Add / Switch / Rename / Delete) ---------- */
+
+static void prof_select_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (idx < 0 || idx >= deck_profiles_count()) {
+        return;
+    }
+    ui_sound_beep(1);
+    d.profile_idx = idx;
+    lv_async_call(return_deck_async, NULL);
+}
+
+static void prof_delete_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_sound_beep(1);
+    if (deck_profiles_delete(idx) == ESP_OK) {
+        if (d.profile_idx >= deck_profiles_count()) {
+            d.profile_idx = deck_profiles_count() - 1;
+        }
+        ui_toast_show("Profile deleted");
+        lv_async_call(open_profiles_async, NULL);
+    } else {
+        ui_toast_show("Keep at least 1 profile");
+    }
+}
+
+static void prof_kb_save(lv_event_t *e)
+{
+    (void)e;
+    if (!d.ta_prof) {
+        return;
+    }
+    const char *name = lv_textarea_get_text(d.ta_prof);
+    if (!name || !name[0]) {
+        ui_toast_show("Enter a profile name");
+        return;
+    }
+    ui_sound_beep(1);
+    if (d.rename_prof_idx < 0) {
+        int created = 0;
+        if (deck_profiles_add(name, &created) == ESP_OK) {
+            d.profile_idx = created;
+            ui_toast_show("Profile created");
+            lv_async_call(return_deck_async, NULL);
+            return;
+        }
+        ui_toast_show("Max 6 profiles reached");
+    } else {
+        if (deck_profiles_rename(d.rename_prof_idx, name) == ESP_OK) {
+            ui_toast_show("Profile renamed");
+        }
+    }
+    lv_async_call(open_profiles_async, NULL);
+}
+
+static void prof_kb_cancel(lv_event_t *e)
+{
+    (void)e;
+    if (d.prof_box) {
+        lv_obj_delete(d.prof_box);
+        d.prof_box = NULL;
+        d.ta_prof = NULL;
+        d.kb_prof = NULL;
+    }
+}
+
+static void open_prof_name_editor(int prof_idx)
+{
+    prof_kb_cancel(NULL);
+    d.rename_prof_idx = prof_idx;
+
+    d.prof_box = lv_obj_create(lv_obj_get_screen(d.root));
+    lv_obj_remove_style_all(d.prof_box);
+    lv_obj_set_size(d.prof_box, UI_SCREEN_W, UI_CONTENT_H);
+    lv_obj_set_pos(d.prof_box, 0, UI_STATUSBAR_H + UI_TITLEBAR_H);
+    lv_obj_set_style_bg_color(d.prof_box, lv_color_hex(UI_COLOR_BG), 0);
+    lv_obj_set_style_bg_opa(d.prof_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(d.prof_box, 12, 0);
+    lv_obj_set_style_pad_top(d.prof_box, 10, 0);
+    lv_obj_set_style_pad_row(d.prof_box, 8, 0);
+    lv_obj_set_flex_flow(d.prof_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(d.prof_box, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *card = ui_card_create(d.prof_box, prof_idx < 0 ? "New Profile Name" : "Rename Profile");
+    lv_obj_set_style_pad_ver(card, 10, 0);
+    lv_obj_set_style_pad_row(card, 8, 0);
+
+    d.ta_prof = lv_textarea_create(card);
+    lv_obj_set_width(d.ta_prof, lv_pct(100));
+    lv_textarea_set_one_line(d.ta_prof, true);
+    lv_textarea_set_max_length(d.ta_prof, 18);
+    lv_textarea_set_placeholder_text(d.ta_prof, "e.g. Gaming, Room, Work");
+    if (prof_idx >= 0) {
+        const deck_profile_t *p = deck_profiles_get(prof_idx);
+        if (p) {
+            lv_textarea_set_text(d.ta_prof, p->name);
+        }
+    }
+
+    lv_obj_t *r = lv_obj_create(card);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(r, 10, 0);
+    small_btn(r, "Save", prof_kb_save);
+    lv_obj_t *bc = small_btn(r, "Cancel", prof_kb_cancel);
+    lv_obj_set_style_bg_color(bc, lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_obj_set_style_text_color(bc, lv_color_hex(UI_COLOR_TEXT), 0);
+
+    d.kb_prof = ui_keyboard_create(d.prof_box, d.ta_prof, LV_SYMBOL_OK);
+    if (d.kb_prof) {
+        lv_obj_add_flag(d.kb_prof, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_align(d.kb_prof, LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv_obj_add_event_cb(d.kb_prof, prof_kb_save, LV_EVENT_READY, NULL);
+    }
+}
+
+static void prof_rename_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_sound_beep(1);
+    open_prof_name_editor(idx);
+}
+
+static void prof_new_clicked(lv_event_t *e)
+{
+    (void)e;
+    ui_sound_beep(1);
+    open_prof_name_editor(-1);
+}
+
+static void show_profiles(void)
+{
+    d.view = VIEW_PROFILES;
+    d.lbl_ble = NULL;
+    d.lbl_mqtt = NULL;
+    d.lbl_cpu = NULL;
+    d.card_bt = NULL;
+    d.card_presets = NULL;
+    d.kb = NULL;
+    d.prof_box = NULL;
+    d.ta_prof = NULL;
+    d.kb_prof = NULL;
+
+    lv_obj_remove_flag(d.root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clean(d.root);
+    lv_obj_set_style_pad_all(d.root, 12, 0);
+    lv_obj_set_style_pad_row(d.root, 8, 0);
+    ui_app_title_set(d.root, "Deck Profiles");
+    ui_app_actions_clear(d.root);
+
+    int cnt = deck_profiles_count();
+    if (cnt < DECK_MAX_PROFILES) {
+        lv_obj_t *btn_new = lv_button_create(d.root);
+        lv_obj_set_size(btn_new, lv_pct(100), 42);
+        lv_obj_set_style_radius(btn_new, 14, 0);
+        lv_obj_set_style_shadow_width(btn_new, 0, 0);
+        lv_obj_set_style_bg_color(btn_new, lv_color_hex(UI_COLOR_ACCENT), 0);
+        lv_obj_add_event_cb(btn_new, prof_new_clicked, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *ln = lv_label_create(btn_new);
+        lv_label_set_text_fmt(ln, LV_SYMBOL_PLUS " New Profile (%d/%d)", cnt, DECK_MAX_PROFILES);
+        lv_obj_set_style_text_font(ln, &ui_font_16, 0);
+        lv_obj_set_style_text_color(ln, lv_color_white(), 0);
+        lv_obj_center(ln);
+    }
+
+    lv_obj_t *list = motion_scroller_create(d.root);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, 8, 0);
+    lv_obj_set_style_pad_hor(list, 10, 0);
+    lv_obj_set_style_pad_bottom(list, 10, 0);
+
+    for (int i = 0; i < cnt; i++) {
+        const deck_profile_t *p = deck_profiles_get(i);
+        if (!p) {
+            continue;
+        }
+        bool active = (i == d.profile_idx);
+        lv_obj_t *row = lv_obj_create(list);
+        lv_obj_set_size(row, lv_pct(100), 58);
+        ui_glass_style(row);
+        lv_obj_set_style_radius(row, 16, 0);
+        if (active) {
+            lv_obj_set_style_border_color(row, lv_color_hex(UI_COLOR_ACCENT), 0);
+            lv_obj_set_style_border_width(row, 2, 0);
+        }
+        lv_obj_set_style_pad_hor(row, 12, 0);
+        lv_obj_set_style_pad_ver(row, 6, 0);
+        lv_obj_set_style_pad_column(row, 8, 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(row, prof_select_clicked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+
+        lv_obj_t *name = lv_label_create(row);
+        lv_label_set_text_fmt(name, "%s%s", p->name, active ? "  (active)" : "");
+        lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_flex_grow(name, 1);
+        lv_obj_set_style_text_font(name, &ui_font_16, 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(UI_COLOR_TEXT), 0);
+
+        lv_obj_t *b_ren = lv_button_create(row);
+        lv_obj_set_size(b_ren, 40, 38);
+        lv_obj_set_style_radius(b_ren, 12, 0);
+        lv_obj_set_style_shadow_width(b_ren, 0, 0);
+        lv_obj_set_style_bg_color(b_ren, lv_color_hex(UI_COLOR_TRACK), 0);
+        lv_obj_add_event_cb(b_ren, prof_rename_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *lr = lv_label_create(b_ren);
+        lv_label_set_text(lr, LV_SYMBOL_EDIT);
+        lv_obj_set_style_text_color(lr, lv_color_hex(UI_COLOR_TEXT), 0);
+        lv_obj_center(lr);
+
+        if (cnt > 1) {
+            lv_obj_t *b_del = lv_button_create(row);
+            lv_obj_set_size(b_del, 40, 38);
+            lv_obj_set_style_radius(b_del, 12, 0);
+            lv_obj_set_style_shadow_width(b_del, 0, 0);
+            lv_obj_set_style_bg_color(b_del, lv_color_hex(0xB8463C), 0);
+            lv_obj_add_event_cb(b_del, prof_delete_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+            lv_obj_t *ld = lv_label_create(b_del);
+            lv_label_set_text(ld, LV_SYMBOL_TRASH);
+            lv_obj_set_style_text_color(ld, lv_color_white(), 0);
+            lv_obj_center(ld);
+        }
+    }
+}
+
 static void show_key_editor(int key_idx)
 {
     d.view = VIEW_EDIT_KEY;
@@ -610,9 +846,14 @@ static void show_setup(void)
     d.lbl_ble = NULL;
     d.lbl_mqtt = NULL;
     d.lbl_cpu = NULL;
+    d.prof_box = NULL;
     lv_obj_clean(d.root);
+    lv_obj_add_flag(d.root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(d.root, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(d.root, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_pad_hor(d.root, 12, 0);
-    lv_obj_set_style_pad_ver(d.root, 8, 0);
+    lv_obj_set_style_pad_top(d.root, 8, 0);
+    lv_obj_set_style_pad_bottom(d.root, 18, 0);
     lv_obj_set_style_pad_row(d.root, 8, 0);
     ui_app_title_set(d.root, "Deck Setup");
     ui_app_actions_clear(d.root);
@@ -698,9 +939,11 @@ static void show_deck(void)
     d.card_presets = NULL;
     d.lbl_setup_bt = NULL;
     d.kb = NULL;
+    d.prof_box = NULL;
     memset(d.keys, 0, sizeof(d.keys));
 
     const deck_profile_t *p = deck_profiles_get(d.profile_idx);
+    lv_obj_remove_flag(d.root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clean(d.root);
     lv_obj_set_style_pad_hor(d.root, 12, 0);
     lv_obj_set_style_pad_top(d.root, 2, 0);
@@ -710,9 +953,7 @@ static void show_deck(void)
     ui_app_title_set(d.root, p ? p->name : "Stream Deck");
     ui_app_actions_clear(d.root);
     ui_app_action_add(d.root, LV_SYMBOL_SETTINGS, open_setup_clicked);
-    if (deck_profiles_count() > 1) {
-        ui_app_action_add(d.root, LV_SYMBOL_LIST, next_profile_clicked);
-    }
+    ui_app_action_add(d.root, LV_SYMBOL_LIST, open_profiles_clicked);
 
     // Compact status row: profile index + hint on left, BLE & MQTT status on right
     lv_obj_t *srow = lv_obj_create(d.root);
@@ -882,7 +1123,7 @@ static void deck_create(lv_obj_t *parent)
 
 static void deck_destroy(void)
 {
-    lv_async_call_cancel(next_profile_async, NULL);
+    lv_async_call_cancel(open_profiles_async, NULL);
     lv_async_call_cancel(open_setup_async, NULL);
     lv_async_call_cancel(open_editor_async, NULL);
     lv_async_call_cancel(return_deck_async, NULL);
@@ -893,6 +1134,10 @@ static bool deck_back(void)
 {
     if (d.view == VIEW_DECK) {
         return false;
+    }
+    if (d.view == VIEW_PROFILES && d.prof_box) {
+        prof_kb_cancel(NULL);
+        return true;
     }
     if (d.view == VIEW_SETUP && d.kb && !lv_obj_has_flag(d.kb, LV_OBJ_FLAG_HIDDEN)) {
         hide_setup_kb();

@@ -23,7 +23,10 @@
 #include "ui/motion.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
+#include "src/libs/tjpgd/tjpgd.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
+
+#define FILES_TJPGD_POOL    4096
 
 static const char *TAG = "files_app";
 
@@ -145,51 +148,83 @@ static void current_dir_path(char out[PATH_LEN])
     snprintf(out, PATH_LEN, "%s%s", root_paths[f.kind], f.rel_path);
 }
 
-static bool parse_jpg_dimensions(const uint8_t *buf, size_t len, uint16_t *w, uint16_t *h)
+typedef struct {
+    const uint8_t *data;
+    size_t size, pos;
+    uint16_t *out;
+    int out_w, out_h, src_w, src_h;
+} files_jpg_t;
+
+static size_t files_jpg_read(JDEC *jd, uint8_t *buf, size_t len)
 {
-    if (len < 4 || buf[0] != 0xFF || buf[1] != 0xD8) {
+    files_jpg_t *j = jd->device;
+    len = LV_MIN(len, j->size - j->pos);
+    if (buf) {
+        memcpy(buf, j->data + j->pos, len);
+    }
+    j->pos += len;
+    return len;
+}
+
+static int files_jpg_block(JDEC *jd, void *bitmap, JRECT *rect)
+{
+    files_jpg_t *j = jd->device;
+    int bw = rect->right - rect->left + 1;
+    int y0 = rect->top * j->out_h / j->src_h;
+    int y1 = LV_MIN(j->out_h, ((rect->bottom + 1) * j->out_h + j->src_h - 1) / j->src_h);
+    int x0 = rect->left * j->out_w / j->src_w;
+    int x1 = LV_MIN(j->out_w, ((rect->right + 1) * j->out_w + j->src_w - 1) / j->src_w);
+    for (int y = y0; y < y1; y++) {
+        int sy = y * j->src_h / j->out_h - rect->top;
+        if (sy < 0 || sy > rect->bottom - rect->top) continue;
+        uint16_t *dst = j->out + y * j->out_w + x0;
+        for (int x = x0; x < x1; x++) {
+            int sx = x * j->src_w / j->out_w - rect->left;
+            if (sx < 0 || sx >= bw) { dst++; continue; }
+            const uint8_t *p = (const uint8_t *)bitmap + (sy * bw + sx) * 3;
+            *dst++ = (uint16_t)(((p[2] & 0xF8) << 8) | ((p[1] & 0xFC) << 3) | (p[0] >> 3));
+        }
+    }
+    return 1;
+}
+
+static bool decode_jpg_rgb565(const uint8_t *raw, size_t size, int max_w, int max_h,
+                              uint8_t **out_buf, int *out_w, int *out_h)
+{
+    void *pool = heap_caps_malloc(FILES_TJPGD_POOL, MALLOC_CAP_SPIRAM);
+    if (!pool) return false;
+    JDEC jd;
+    files_jpg_t job = { .data = raw, .size = size };
+    uint16_t *px = NULL;
+    bool ok = false;
+    if (jd_prepare(&jd, files_jpg_read, pool, FILES_TJPGD_POOL, &job) == JDR_OK) {
+        uint8_t scale = 0;
+#if JD_USE_SCALE
+        while (scale < 3 && (jd.width >> (scale + 1)) >= max_w && (jd.height >> (scale + 1)) >= max_h) {
+            scale++;
+        }
+#endif
+        int sw = jd.width >> scale, sh = jd.height >> scale;
+        int ow = sw, oh = sh;
+        if (ow > max_w) { oh = oh * max_w / ow; ow = max_w; }
+        if (oh > max_h) { ow = ow * max_h / oh; oh = max_h; }
+        if (ow > 0 && oh > 0) {
+            px = heap_caps_malloc((size_t)ow * (size_t)oh * 2, MALLOC_CAP_SPIRAM);
+            if (px) {
+                job.out = px; job.out_w = ow; job.out_h = oh; job.src_w = sw; job.src_h = sh;
+                ok = (jd_decomp(&jd, files_jpg_block, scale) == JDR_OK);
+            }
+        }
+    }
+    free(pool);
+    if (!ok || !px) {
+        free(px);
         return false;
     }
-    size_t i = 2;
-    while (i + 1 < len) {
-        if (buf[i] != 0xFF) {
-            i++;
-            continue;
-        }
-        while (i < len && buf[i] == 0xFF) {
-            i++;
-        }
-        if (i >= len) {
-            break;
-        }
-        uint8_t marker = buf[i++];
-        if (marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
-            continue;
-        }
-        if (marker == 0xD9 || marker == 0xDA) {
-            break;
-        }
-        if (i + 2 > len) {
-            break;
-        }
-        uint16_t seg_len = ((uint16_t)buf[i] << 8) | buf[i + 1];
-        if (seg_len < 2 || i + seg_len > len) {
-            break;
-        }
-        bool is_sof = (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC);
-        if (is_sof && seg_len >= 7) {
-            uint16_t jh = ((uint16_t)buf[i + 3] << 8) | buf[i + 4];
-            uint16_t jw = ((uint16_t)buf[i + 5] << 8) | buf[i + 6];
-            if (jw > 0 && jh > 0) {
-                *w = jw;
-                *h = jh;
-                return true;
-            }
-            return false;
-        }
-        i += seg_len;
-    }
-    return false;
+    *out_buf = (uint8_t *)px;
+    *out_w = job.out_w;
+    *out_h = job.out_h;
+    return true;
 }
 
 static uint8_t *load_file_psram(const char *path, bool use_sd_lease, size_t max_bytes, size_t *out_size)
@@ -513,11 +548,12 @@ static void open_file_preview(const file_entry_t *ent)
         lv_obj_remove_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
 
         size_t sz = 0;
-        f.media_buf = load_file_psram(f.preview_path, use_sd,
-                                      is_gif(ent->name) ? MAX_GIF_BYTES : MAX_JPG_BYTES, &sz);
+        uint8_t *raw = load_file_psram(f.preview_path, use_sd,
+                                       is_gif(ent->name) ? MAX_GIF_BYTES : MAX_JPG_BYTES, &sz);
         bool shown = false;
-        if (f.media_buf && sz > 0) {
+        if (raw && sz > 0) {
             if (is_gif(ent->name)) {
+                f.media_buf = raw;
                 f.media_dsc = (lv_image_dsc_t) {
                     .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RAW },
                     .data = f.media_buf,
@@ -529,21 +565,23 @@ static void open_file_preview(const file_entry_t *ent)
                 lv_obj_center(gif);
                 shown = true;
             } else {
-                uint16_t w = 0, h = 0;
-                if (parse_jpg_dimensions(f.media_buf, sz, &w, &h)) {
+                int w = 0, h = 0;
+                uint8_t *rgb = NULL;
+                if (decode_jpg_rgb565(raw, sz, 444, 326, &rgb, &w, &h)) {
+                    f.media_buf = rgb;
                     f.media_dsc = (lv_image_dsc_t) {
-                        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RAW,
-                                    .w = w, .h = h, .stride = (uint32_t)w * 3 },
+                        .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+                                    .w = (uint32_t)w, .h = (uint32_t)h, .stride = (uint32_t)w * 2 },
                         .data = f.media_buf,
-                        .data_size = sz,
+                        .data_size = (size_t)w * (size_t)h * 2,
                     };
                     lv_image_cache_drop(&f.media_dsc);
                     lv_obj_t *img = lv_image_create(frame);
-                    lv_obj_set_size(img, lv_pct(100), lv_pct(100));
-                    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
                     lv_image_set_src(img, &f.media_dsc);
+                    lv_obj_center(img);
                     shown = true;
                 }
+                free(raw);
             }
         }
         if (!shown) {

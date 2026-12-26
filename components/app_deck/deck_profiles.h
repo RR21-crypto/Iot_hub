@@ -49,6 +49,12 @@ const deck_profile_t *deck_profiles_get(int index);
  */
 esp_err_t deck_profiles_set_key(int profile_idx, int key_idx, const deck_key_t *key);
 
+esp_err_t deck_profiles_add(const char *name, int *out_index);
+
+esp_err_t deck_profiles_rename(int profile_idx, const char *name);
+
+esp_err_t deck_profiles_delete(int profile_idx);
+
 /**
  * @brief Reset custom /user/deck.json back to built-in presets
  */

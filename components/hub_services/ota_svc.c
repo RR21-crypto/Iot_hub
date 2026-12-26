@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_app_desc.h"
@@ -83,7 +85,7 @@ static pin_result_t verify_pin_query(httpd_req_t *req)
         return PIN_LOCKED;
     }
 
-    char query[32], value[8];
+    char query[128], value[8];
     bool match = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK
                  && httpd_query_key_value(query, "code", value, sizeof(value)) == ESP_OK
                  && strlen(value) == 4
@@ -203,25 +205,42 @@ static bool verify_signature(const anna_ota_hdr_t *hdr, const uint8_t computed_s
 static const char page_fmt[] =
     "<!DOCTYPE html><html><head><meta charset='utf-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>" APP_DISPLAY_NAME " Signed Update</title><style>"
-    "body{font-family:sans-serif;background:#12101a;color:#eee;max-width:420px;margin:40px auto;padding:0 16px}"
-    "h1{color:#b388ff}input,button{font-size:16px;margin:8px 0;width:100%%;box-sizing:border-box;padding:10px}"
-    "button{background:#b388ff;border:0;border-radius:8px;color:#12101a;font-weight:bold}"
-    "progress{width:100%%;height:20px}</style></head><body>"
-    "<h1>" APP_DISPLAY_NAME " Update</h1><p>Current version: <b>%s</b></p>"
-    "<p>Signed firmware package (.aota):</p><input type='file' id='f' accept='.aota'>"
-    "<p>Code on the screen (Settings &gt; Update firmware):</p><input id='c' inputmode='numeric' maxlength='4'>"
-    "<button onclick='up()'>Upload</button><progress id='p' value='0' max='100'></progress><p id='s'></p>"
-    "<script>function up(){var f=document.getElementById('f').files[0],c=document.getElementById('c').value,"
+    "<title>" APP_DISPLAY_NAME " Hub</title><style>"
+    "body{font-family:sans-serif;background:#12101a;color:#eee;max-width:440px;margin:28px auto;padding:0 16px}"
+    "h1,h2{color:#7cc4e0}input,select,button{font-size:16px;margin:6px 0;width:100%%;box-sizing:border-box;padding:10px;border-radius:8px}"
+    "button{background:#3585ad;border:0;color:#fff;font-weight:bold;cursor:pointer}"
+    ".box{background:#1b252c;padding:14px;border-radius:12px;margin:14px 0}"
+    "progress{width:100%%;height:18px}</style></head><body>"
+    "<h1>" APP_DISPLAY_NAME "</h1><p>Version: <b>%s</b></p>"
+    "<p>4-digit PIN (Settings &gt; Update or Store &gt; Editions):</p>"
+    "<input id='c' inputmode='numeric' maxlength='4' placeholder='0000'>"
+    "<div class='box'><h2>Upload to MicroSD</h2>"
+    "<select id='d'><option value='gallery'>Gallery (/sdcard/anna/gallery)</option>"
+    "<option value='packs'>Stream Deck Packs (/sdcard/anna/packs)</option>"
+    "<option value='firmware'>Firmware Editions (/sdcard/anna/firmware)</option></select>"
+    "<input type='file' id='sf' multiple>"
+    "<button onclick='upsd()'>Upload to MicroSD</button><p id='ss'></p></div>"
+    "<div class='box'><h2>Signed Firmware Update (.aota)</h2>"
+    "<input type='file' id='f' accept='.aota'>"
+    "<button onclick='up()'>Upload Firmware</button><progress id='p' value='0' max='100'></progress><p id='s'></p></div>"
+    "<script>"
+    "function up(){var f=document.getElementById('f').files[0],c=document.getElementById('c').value,"
     "s=document.getElementById('s'),p=document.getElementById('p');p.value=0;"
     "if(!f){s.textContent='Choose a signed .aota file first';return}"
-    "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit code from the screen first';return}"
-    "fetch('/check?code='+c).then(function(r){if(r.status===429){s.textContent='Too many attempts. Wait 30 s and check the new code.';return}"
-    "if(!r.ok){s.textContent='Wrong code.';return}"
+    "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
+    "fetch('/check?code='+c).then(function(r){if(r.status===429){s.textContent='Locked 30s. Check new PIN.';return}"
+    "if(!r.ok){s.textContent='Wrong PIN.';return}"
     "var x=new XMLHttpRequest();x.open('POST','/update?code='+c);"
     "x.upload.onprogress=function(e){p.value=e.loaded*100/e.total};"
     "x.onload=function(){s.textContent=x.responseText};x.onerror=function(){s.textContent='Connection failed'};"
-    "s.textContent='Uploading...';x.send(f)}).catch(function(){s.textContent='Connection failed'})}"
+    "s.textContent='Uploading...';x.send(f)})}"
+    "async function upsd(){var fs=document.getElementById('sf').files,c=document.getElementById('c').value,"
+    "d=document.getElementById('d').value,s=document.getElementById('ss');"
+    "if(!fs.length){s.textContent='Choose file(s) first';return}"
+    "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
+    "for(var i=0;i<fs.length;i++){s.textContent='Uploading '+fs[i].name+' ('+(i+1)+'/'+fs.length+')...';"
+    "var r=await fetch('/sd-upload?code='+c+'&dir='+d+'&name='+encodeURIComponent(fs[i].name),{method:'POST',body:fs[i]});"
+    "if(!r.ok){s.textContent=await r.text();return}}s.textContent='Uploaded '+fs.length+' file(s) to MicroSD!';}"
     "</script></body></html>";
 
 static esp_err_t page_get(httpd_req_t *req)
@@ -544,6 +563,115 @@ esp_err_t ota_svc_install_file(const char *path)
     return err;
 }
 
+static bool safe_sd_name(const char *s)
+{
+    size_t n = strlen(s);
+    if (n == 0 || n > 48 || strstr(s, "..") != NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t sd_upload_post(httpd_req_t *req)
+{
+    pin_result_t pin = verify_pin_query(req);
+    if (pin == PIN_LOCKED) {
+        httpd_resp_set_status(req, "429 Too Many Requests");
+        return httpd_resp_sendstr(req, "Too many wrong PINs. Wait 30 s.");
+    }
+    if (pin == PIN_WRONG) {
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_sendstr(req, "Wrong PIN.");
+    }
+    if (!sd_svc_is_mounted()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "MicroSD not mounted.");
+    }
+
+    char query[128], dir[16] = { 0 }, name[64] = { 0 };
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "dir", dir, sizeof(dir)) != ESP_OK ||
+        httpd_query_key_value(query, "name", name, sizeof(name)) != ESP_OK) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Missing dir or name.");
+    }
+    bool dir_ok = strcmp(dir, "gallery") == 0 || strcmp(dir, "packs") == 0 ||
+                  strcmp(dir, "firmware") == 0 || strcmp(dir, "logs") == 0;
+    if (!dir_ok || !safe_sd_name(name)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Invalid folder or filename.");
+    }
+    if (req->content_len <= 0 || req->content_len > 8 * 1024 * 1024) {
+        httpd_resp_set_status(req, "413 Content Too Large");
+        return httpd_resp_sendstr(req, "File empty or over 8 MB.");
+    }
+    if (!sd_svc_io_begin()) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "MicroSD busy.");
+    }
+
+    char dest[128], tmp[136];
+    snprintf(dest, sizeof(dest), SD_SVC_ROOT_DIR "/%s/%s", dir, name);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", dest);
+
+    uint8_t *buf = malloc(OTA_BUF_SIZE);
+    FILE *f = buf ? fopen(tmp, "wb") : NULL;
+    esp_err_t err = ESP_OK;
+    size_t rem = (size_t)req->content_len;
+    if (!buf || !f) {
+        err = ESP_ERR_NO_MEM;
+    }
+    while (err == ESP_OK && rem > 0) {
+        size_t chunk = rem < OTA_BUF_SIZE ? rem : OTA_BUF_SIZE;
+        int n = httpd_req_recv(req, (char *)buf, chunk);
+        if (n <= 0) {
+            if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+                continue;
+            }
+            err = ESP_FAIL;
+            break;
+        }
+        if (fwrite(buf, 1, (size_t)n, f) != (size_t)n) {
+            err = ESP_FAIL;
+            break;
+        }
+        rem -= (size_t)n;
+    }
+    if (f) {
+        if (err == ESP_OK && (fflush(f) != 0 || ferror(f) != 0)) {
+            err = ESP_FAIL;
+        }
+        fclose(f);
+    }
+    free(buf);
+    if (err == ESP_OK) {
+        unlink(dest);
+        if (rename(tmp, dest) != 0) {
+            unlink(tmp);
+            err = ESP_FAIL;
+        }
+    } else {
+        unlink(tmp);
+    }
+    sd_svc_io_end();
+
+    if (err != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "SD write failed.");
+    }
+    ESP_LOGI(TAG, "uploaded %s (%d B) to MicroSD", dest, req->content_len);
+    hub_events_post(HUB_EVT_SD_CHANGED, 0);
+    return httpd_resp_sendstr(req, "OK");
+}
+
 /* ---------- Public API & console ---------- */
 
 esp_err_t ota_svc_start(void)
@@ -561,10 +689,12 @@ esp_err_t ota_svc_start(void)
     const httpd_uri_t page = { .uri = "/", .method = HTTP_GET, .handler = page_get };
     const httpd_uri_t check = { .uri = "/check", .method = HTTP_GET, .handler = check_get };
     const httpd_uri_t update = { .uri = "/update", .method = HTTP_POST, .handler = update_post };
+    const httpd_uri_t sd_up = { .uri = "/sd-upload", .method = HTTP_POST, .handler = sd_upload_post };
     httpd_register_uri_handler(server, &page);
     httpd_register_uri_handler(server, &check);
     httpd_register_uri_handler(server, &update);
-    ESP_LOGI(TAG, "signed OTA server started");
+    httpd_register_uri_handler(server, &sd_up);
+    ESP_LOGI(TAG, "signed OTA & SD upload server started");
     return ESP_OK;
 }
 
@@ -600,12 +730,13 @@ static void cmd_ota(const char *args)
         const esp_partition_t *run = esp_ota_get_running_partition();
         esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
         esp_ota_get_state_partition(run, &st);
-        printf("running=%s ver=%s state=%d pending=%d server=%d\n",
+        printf("running=%s ver=%s state=%d pending=%d server=%d pin=%s\n",
                run ? run->label : "?",
                esp_app_get_description()->version,
                (int)st,
                ota_svc_is_pending_verify() ? 1 : 0,
-               server ? 1 : 0);
+               server ? 1 : 0,
+               server ? pin_code : "-");
     } else if (strcmp(args, "rollback") == 0) {
         if (!esp_ota_check_rollback_is_possible()) {
             printf("rollback not possible (no valid previous image)\n");

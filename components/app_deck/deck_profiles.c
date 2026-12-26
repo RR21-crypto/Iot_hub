@@ -420,6 +420,53 @@ esp_err_t deck_profiles_set_key(int profile_idx, int key_idx, const deck_key_t *
     return write_profiles_json(DECK_USER_FILE, false);
 }
 
+esp_err_t deck_profiles_add(const char *name, int *out_index)
+{
+    if (!ensure_profiles() || !name || !name[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (profile_count >= DECK_MAX_PROFILES) {
+        return ESP_ERR_NO_MEM;
+    }
+    int idx = profile_count++;
+    deck_profile_t *p = &profiles[idx];
+    memset(p, 0, sizeof(*p));
+    strlcpy(p->name, name, sizeof(p->name));
+    p->key_count = DECK_KEYS_PER_PAGE;
+    for (int k = 0; k < DECK_KEYS_PER_PAGE; k++) {
+        strlcpy(p->keys[k].label, "Add key", sizeof(p->keys[k].label));
+        p->keys[k].symbol = LV_SYMBOL_PLUS;
+        p->keys[k].kind = DECK_KEY_EMPTY;
+    }
+    if (out_index) {
+        *out_index = idx;
+    }
+    return write_profiles_json(DECK_USER_FILE, false);
+}
+
+esp_err_t deck_profiles_rename(int profile_idx, const char *name)
+{
+    if (!profiles || !name || !name[0] || profile_idx < 0 || profile_idx >= profile_count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    strlcpy(profiles[profile_idx].name, name, sizeof(profiles[profile_idx].name));
+    return write_profiles_json(DECK_USER_FILE, false);
+}
+
+esp_err_t deck_profiles_delete(int profile_idx)
+{
+    if (!profiles || profile_count <= 1 || profile_idx < 0 || profile_idx >= profile_count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (profile_idx < profile_count - 1) {
+        memmove(&profiles[profile_idx], &profiles[profile_idx + 1],
+                (size_t)(profile_count - 1 - profile_idx) * sizeof(deck_profile_t));
+    }
+    profile_count--;
+    register_mqtt_topics();
+    return write_profiles_json(DECK_USER_FILE, false);
+}
+
 esp_err_t deck_profiles_reset_defaults(void)
 {
     unlink(DECK_USER_FILE);
