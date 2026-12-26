@@ -222,6 +222,29 @@ static esp_err_t stack_start(void)
     return ESP_OK;
 }
 
+// Free the host and the controller: they hold about 38 KB of internal RAM, which HTTPS needs
+static void stack_stop(void)
+{
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t err = nimble_port_stop();     // also ends an open connection and host_task
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble stop failed: %d", err);
+        return;                             // still running, the next "on" just advertises again
+    }
+    synced = false;
+    stack_started = false;
+    conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    err = nimble_port_deinit();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble deinit failed: %s", esp_err_to_name(err));
+    }
+    portENTER_CRITICAL(&lock);
+    status.connected = false;
+    status.peer[0] = '\0';
+    portEXIT_CRITICAL(&lock);
+    ESP_LOGI(TAG, "stack freed in %d ms", (int)((esp_timer_get_time() - t0) / 1000));
+}
+
 /* ---------- API ---------- */
 
 esp_err_t bt_svc_set_enabled(bool enabled)
@@ -243,9 +266,7 @@ esp_err_t bt_svc_set_enabled(bool enabled)
         ESP_LOGI(TAG, "on");
     } else if (stack_started) {
         ble_gap_adv_stop();
-        if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-            ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        }
+        stack_stop();
         wifi_svc_set_ble_coex(false);
         ESP_LOGI(TAG, "off");
     } else {
