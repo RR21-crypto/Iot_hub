@@ -1,8 +1,8 @@
 /*
  * Anna Hub for the Waveshare ESP32-S3-Touch-LCD-4 (V3.0).
  *
- * Boot: storage -> RTC/time -> display (locks ST7701 SPI cmds) -> state machine -> UI ->
- *       INIT_DONE -> dev console -> WiFi + OTA server -> MicroSD worker.
+ * Boot: storage -> RTC/time -> display (locks ST7701 SPI cmds) -> MicroSD worker ->
+ *       state machine -> UI -> INIT_DONE -> dev console -> WiFi + OTA server.
  * Rollback is NOT cancelled here: app_sm confirms valid only after 60 s of healthy UI
  * with WiFi driver + OTA server running (and IP, radio scan, no saved network, or WiFi off).
  */
@@ -61,7 +61,12 @@ void app_main(void)
     }
     bsp_display_backlight_on();
 
-    // 4. State machine first, so it is ready to receive the result of UI init
+    // 4. MicroSD worker (only after ST7701 init finished and LCD SPI commands are locked)
+    if (sd_svc_start() != ESP_OK) {
+        ESP_LOGW(TAG, "MicroSD service failed to start");
+    }
+
+    // 5. State machine first, so it is ready to receive the result of UI init
     ESP_ERROR_CHECK(app_sm_start());
 
     // 6. UI: theme, status bar, quick panel, home screen
@@ -98,17 +103,12 @@ void app_main(void)
         ESP_LOGW(TAG, "dev console not started");
     }
 
-    // 7. WiFi + OTA HTTP server (server starts as soon as WiFi driver is up, without waiting for IP)
+    // 8. WiFi + OTA HTTP server (server starts as soon as WiFi driver is up, without waiting for IP)
     if (wifi_svc_init() == ESP_OK) {
         if (ota_svc_start() != ESP_OK) {
             ESP_LOGE(TAG, "OTA HTTP server failed to start");
         }
     } else {
         ESP_LOGE(TAG, "WiFi init failed (pending firmware will roll back)");
-    }
-
-    // 8. MicroSD worker (started after ST7701 lock AND after wifi_svc_init to avoid Core 0 esp_intr_alloc race)
-    if (sd_svc_start() != ESP_OK) {
-        ESP_LOGW(TAG, "MicroSD service failed to start");
     }
 }
