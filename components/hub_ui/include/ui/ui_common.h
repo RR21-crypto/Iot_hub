@@ -67,6 +67,13 @@ bool ui_perf_monitor_get(void);
 void ui_toast_show(const char *text);
 
 /**
+ * @brief Switch the backlight off until the next touch or ui_screen_wake()
+ */
+void ui_screen_off(void);
+
+void ui_screen_wake(void);
+
+/**
  * @brief Rounded panel ("card") that stacks its children vertically
  */
 lv_obj_t *ui_card_create(lv_obj_t *parent, const char *title);

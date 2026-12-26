@@ -6,7 +6,11 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
 #include "miniz.h"
+#include "bsp/esp-bsp.h"
 #include "ui/ridge.h"
 
 static const char *TAG = "ridge";
@@ -287,4 +291,34 @@ void ridge_image_free(lv_image_dsc_t *img)
         free((void *)img->data);
         free(img);
     }
+}
+
+typedef struct {
+    lv_image_dsc_t *(*draw)(void);
+    void (*done)(lv_image_dsc_t *img);
+} job_t;
+
+static void draw_task(void *arg)
+{
+    job_t job = *(job_t *)arg;
+    free(arg);
+    lv_image_dsc_t *img = job.draw();
+    bsp_display_lock(0);
+    job.done(img);
+    bsp_display_unlock();
+    vTaskDeleteWithCaps(NULL);
+}
+
+void ridge_draw_async(lv_image_dsc_t *(*draw)(void), void (*done)(lv_image_dsc_t *img))
+{
+    job_t *job = malloc(sizeof(*job));
+    if (job) {
+        *job = (job_t) { draw, done };
+        // PSRAM stack: this task never writes flash
+        if (xTaskCreateWithCaps(draw_task, "ridge", 8192, job, 1, NULL, MALLOC_CAP_SPIRAM) == pdPASS) {
+            return;
+        }
+    }
+    free(job);
+    ESP_LOGE(TAG, "no memory for the drawing task");
 }

@@ -13,6 +13,7 @@
 #include "ui/quick_panel.h"
 #include "ui/statusbar.h"
 #include "ui/ui_common.h"
+#include "ui/ui_sound.h"
 #include "ui/hub_shell.h"
 
 static const char *TAG = "hub_shell";
@@ -93,6 +94,9 @@ static void on_hub_event(hub_event_id_t event, int arg)
         }
         break;
     }
+    case HUB_EVT_SD_CHANGED:
+        quick_panel_refresh();
+        break;
     default:
         break;
     }
@@ -115,6 +119,7 @@ esp_err_t hub_shell_start(void)
 
     lock_display();
     ui_common_init();
+    ui_sound_init();
     statusbar_create();
     quick_panel_create();
     bool ok = launcher_create(app_sm_request_open) != NULL;

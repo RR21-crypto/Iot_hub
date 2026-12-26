@@ -18,8 +18,11 @@ static bool message_shown;
 
 static void bar_event(lv_event_t *e)
 {
-    if (lv_event_get_code(e) == LV_EVENT_CLICKED
-            || lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_BOTTOM) {
+    lv_indev_t *indev = lv_indev_active();
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        quick_panel_toggle();
+    } else if (lv_indev_get_gesture_dir(indev) == LV_DIR_BOTTOM) {
+        lv_indev_wait_release(indev);       // the swipe must not also count as a tap
         quick_panel_open();
     }
 }
@@ -35,6 +38,7 @@ void statusbar_create(void)
     lv_obj_set_style_pad_ver(bar, 0, 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_GESTURE_BUBBLE);     // swipes end here
     lv_obj_add_event_cb(bar, bar_event, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(bar, bar_event, LV_EVENT_GESTURE, NULL);
 

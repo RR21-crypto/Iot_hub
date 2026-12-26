@@ -9,6 +9,7 @@
 #include "app_registry.h"
 #include "services/time_svc.h"
 #include "ui/ui_common.h"
+#include "ui/ui_sound.h"
 
 #define WATCH_REFRESH_MS    50      // stopwatch/timer display refresh while open
 #define WATCH_MAX_LAPS      20
@@ -242,6 +243,8 @@ static void cd_alert(void)
     tm_cd.left_us = 0;
     cd_update_controls();
 
+    ui_screen_wake();
+    ui_sound_beep(3);
     lv_obj_t *mbox = lv_msgbox_create(NULL);    // modal, on top of everything
     lv_msgbox_add_title(mbox, LV_SYMBOL_BELL " Timer");
     lv_msgbox_add_text(mbox, "Time is up!");

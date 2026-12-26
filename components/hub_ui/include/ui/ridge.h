@@ -43,3 +43,11 @@ void ridge_page_image(ridge_page_t *page, int x, int y, const lv_image_dsc_t *im
 lv_image_dsc_t *ridge_page_finish(ridge_page_t *page);
 
 void ridge_image_free(lv_image_dsc_t *img);
+
+/**
+ * @brief Draw a picture in a background task, so nobody has to wait for it
+ *
+ * @param draw runs in that task without the display lock; must not touch LVGL objects
+ * @param done receives the picture (NULL when it failed) with the display lock held
+ */
+void ridge_draw_async(lv_image_dsc_t *(*draw)(void), void (*done)(lv_image_dsc_t *img));

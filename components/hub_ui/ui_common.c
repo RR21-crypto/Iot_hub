@@ -1,6 +1,7 @@
 /*
  * Shared look and building blocks for all screens.
  */
+#include "bsp/esp-bsp.h"
 #include "ui/ridge.h"
 #include "ui/ui_common.h"
 
@@ -19,6 +20,16 @@ static void back_clicked(lv_event_t *e)
     }
 }
 
+static lv_image_dsc_t *draw_soft_wall(void)
+{
+    return ridge_page_finish(ridge_page_begin(true));
+}
+
+static void soft_wall_ready(lv_image_dsc_t *img)
+{
+    soft_wall = img;
+}
+
 void ui_common_init(void)
 {
     lv_display_t *disp = lv_display_get_default();
@@ -26,7 +37,7 @@ void ui_common_init(void)
                                               false, &lv_font_montserrat_20);
     lv_display_set_theme(disp, theme);
     lv_obj_set_style_text_color(lv_layer_top(), lv_color_hex(UI_COLOR_TEXT), 0);
-    soft_wall = ridge_page_finish(ridge_page_begin(true));
+    ridge_draw_async(draw_soft_wall, soft_wall_ready);
     ui_perf_monitor_set(false);     // LVGL shows it by default when enabled in menuconfig
 }
 
@@ -225,4 +236,40 @@ void ui_toast_show(const char *text)
 
     toast_timer = lv_timer_create(toast_expired, UI_TOAST_MS, NULL);
     lv_timer_set_repeat_count(toast_timer, 1);
+}
+
+static lv_obj_t *night;         // takes the wake-up touch, so it does not press anything
+
+static void night_event(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        bsp_display_backlight_on();
+    } else {                    // finger is up again
+        ui_screen_wake();
+    }
+}
+
+void ui_screen_off(void)
+{
+    if (night) {
+        return;
+    }
+    night = lv_obj_create(lv_layer_sys());
+    lv_obj_remove_style_all(night);
+    lv_obj_set_size(night, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_add_flag(night, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(night, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(night, night_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(night, night_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(night, night_event, LV_EVENT_PRESS_LOST, NULL);
+    bsp_display_backlight_off();
+}
+
+void ui_screen_wake(void)
+{
+    if (night) {
+        lv_obj_delete_async(night);
+        night = NULL;
+        bsp_display_backlight_on();
+    }
 }
