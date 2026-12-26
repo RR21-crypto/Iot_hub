@@ -1,0 +1,5 @@
+config ANNA_APP_SETTINGS
+    bool "Enable Settings app"
+    default y
+    help
+        WiFi, display, OTA update, MicroSD, and I2C diagnostics settings app.

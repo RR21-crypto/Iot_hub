@@ -1,0 +1,5 @@
+config ANNA_APP_GALLERY
+    bool "Enable Gallery app"
+    default y
+    help
+        Photo (JPG) and animation (GIF) viewer for MicroSD and /assets.

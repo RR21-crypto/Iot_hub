@@ -1,0 +1,5 @@
+config ANNA_APP_WEATHER
+    bool "Enable Weather app"
+    default y
+    help
+        Current weather and 3-day forecast from Open-Meteo.
