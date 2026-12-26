@@ -224,9 +224,6 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
     float r = pill ? half : LV_MIN(radius * 1.22f, half), e = pill ? 2 : 2.7f;
 
     for (int j = LV_MAX(0, y - SHADOW); j < LV_MIN(N, y + h + SHADOW + SHADOW_DROP); j++) {
-        if ((j & 31) == 0) {
-            vTaskDelay(1);      // keep IDLE and LVGL responsive during background bakes
-        }
         for (int i = LV_MAX(0, x - SHADOW); i < LV_MIN(N, x + w + SHADOW); i++) {
             uint8_t *o = p->out + (j * N + i) * 3;
             float nx, ny, v[3];
@@ -272,6 +269,7 @@ void ridge_page_glass(ridge_page_t *p, int x, int y, int w, int h, int radius, r
             }
         }
     }
+    vTaskDelay(1);      // one yield per glass shape: keeps WDT fed without adding seconds of sleep
 }
 
 void ridge_page_image(ridge_page_t *p, int x, int y, int size, const lv_image_dsc_t *img)
@@ -328,7 +326,7 @@ lv_image_dsc_t *ridge_page_finish(ridge_page_t *p)
         return NULL;
     }
     for (int y = 0; y < N; y++) {
-        if ((y & 63) == 0) {
+        if ((y & 127) == 0) {
             vTaskDelay(1);
         }
         dither_row(p->out + y * N * 3, px + y * N, y);

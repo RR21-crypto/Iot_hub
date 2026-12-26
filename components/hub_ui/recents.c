@@ -605,8 +605,8 @@ static void touch_event(lv_event_t *e)
     int tx = drag_start.x, ty = drag_start.y;
     if (ty >= CAROUSEL_Y && ty < CAROUSEL_Y + CAROUSEL_H) {
         if (tx >= CENTER_X && tx < CENTER_X + CARD_W) {
-            // Top-right X button on the centered card
-            if (tx >= CENTER_X + CARD_W - 56 && ty < CAROUSEL_Y + 58) {
+            // Top-right X button on the centered card (matches drawn circle x=326..361)
+            if (tx >= CENTER_X + CARD_W - 46 && ty < CAROUSEL_Y + 54) {
                 animate_dismiss();
             } else {
                 lv_async_call(open_app, (void *)cards[focused].app);

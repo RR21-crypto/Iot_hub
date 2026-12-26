@@ -40,8 +40,8 @@ static const ui_palette_t palettes[2] = {
         .track        = 0x283D47,
         .accent       = 0x1E82A6,
         .text         = 0xEAF2F4,
-        .text_dim     = 0x9BB1BA,
-        .icon_off     = 0x566E78,
+        .text_dim     = 0xB4C7D0,
+        .icon_off     = 0x627C88,
         .glass_bg     = 0x182831,
         .glass_border = 0x627D89,
         .kb_board     = 0x111E26,
@@ -58,6 +58,7 @@ static int last_hour = -1;
 static char pending_settings_page[16];
 static bool perf_shown;
 static lv_image_dsc_t *soft_wall;       // blurred wallpaper behind every app
+static bool soft_valid;                 // false while baking a new look: apps use solid UI_COLOR_BG
 static bool soft_busy;
 static bool soft_dirty;
 
@@ -116,6 +117,7 @@ static void soft_wall_ready(lv_image_dsc_t *img)
     }
     lv_image_dsc_t *old = soft_wall;
     soft_wall = img;
+    soft_valid = true;
     lv_obj_t *act = lv_screen_active();
     if (act && act != launcher_screen()) {
         lv_obj_set_style_bg_image_src(act, soft_wall, 0);
@@ -179,20 +181,22 @@ static void apply_night_state(bool on)
         return;
     }
     night_mode = on;
+    soft_valid = false;         // never paint new screens with the opposite look's wallpaper
     ridge_set_night(on);
     apply_lvgl_theme();
     statusbar_apply_theme();
     island_apply_theme();
-    quick_panel_apply_theme();
-    launcher_apply_theme();
-    recents_apply_theme();
     lv_obj_t *act = lv_screen_active();
     if (act && act != launcher_screen()) {
         lv_obj_set_style_bg_color(act, lv_color_hex(UI_COLOR_BG), 0);
         lv_obj_set_style_text_color(act, lv_color_hex(UI_COLOR_TEXT), 0);
         lv_obj_set_style_bg_image_src(act, NULL, 0);    // hide old look while the new wallpaper draws
     }
+    // Queue soft_wall first (fastest, ~150 ms), then launcher, then Control Center
     soft_wall_request();
+    launcher_apply_theme();
+    quick_panel_apply_theme();
+    recents_apply_theme();
 }
 
 static bool hour_is_night(int hour)
@@ -316,7 +320,7 @@ bool ui_perf_monitor_get(void)
 
 const lv_image_dsc_t *ui_soft_wall(void)
 {
-    return soft_wall;
+    return soft_valid ? soft_wall : NULL;
 }
 
 lv_obj_t *ui_screen_create(void)
@@ -325,7 +329,7 @@ lv_obj_t *ui_screen_create(void)
     lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COLOR_BG), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(scr, lv_color_hex(UI_COLOR_TEXT), 0);
-    if (soft_wall) {
+    if (soft_valid && soft_wall) {
         lv_obj_set_style_bg_image_src(scr, soft_wall, 0);
     }
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);

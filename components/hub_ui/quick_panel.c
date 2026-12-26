@@ -61,6 +61,8 @@ static lv_obj_t *sd_btn, *sd_btn_text, *sd_bar;
 static lv_obj_t *sys_name[4];
 static lv_obj_t *sys_value[4];
 static lv_obj_t *sheet;         // expanded One UI-style popup card, NULL when closed
+static lv_obj_t *sheet_sw_lbl;  // mutated in place on switch toggles (no flash)
+static lv_obj_t *sheet_info_lbl;
 static int sheet_tile = -1;
 static lv_timer_t *refresh_timer;
 static bool is_open;
@@ -230,6 +232,8 @@ static void sheet_close(void)
     if (sheet) {
         lv_obj_delete(sheet);
         sheet = NULL;
+        sheet_sw_lbl = NULL;
+        sheet_info_lbl = NULL;
         sheet_tile = -1;
     }
 }
@@ -267,16 +271,49 @@ static void sheet_reopen_async(void *arg)
     }
 }
 
+static void sheet_update_wifi(void)
+{
+    wifi_svc_status_t st;
+    wifi_svc_get_status(&st);
+    if (sheet_sw_lbl) {
+        set_text(sheet_sw_lbl, st.state != WIFI_SVC_OFF ? "On" : "Off");
+    }
+    if (sheet_info_lbl) {
+        if (st.state == WIFI_SVC_CONNECTED) {
+            lv_label_set_text_fmt(sheet_info_lbl, "Connected to %s\nIP: %s  (%d dBm)", st.ssid, st.ip, st.rssi);
+        } else if (st.state == WIFI_SVC_CONNECTING) {
+            lv_label_set_text_fmt(sheet_info_lbl, "Connecting to %s...", st.ssid);
+        } else {
+            set_text(sheet_info_lbl, "Tap Details to scan and join a network.");
+        }
+    }
+}
+
+static void sheet_update_bt(void)
+{
+    bt_svc_status_t st;
+    bt_svc_get_status(&st);
+    if (sheet_sw_lbl) {
+        set_text(sheet_sw_lbl, st.enabled ? "On" : "Off");
+    }
+    if (sheet_info_lbl) {
+        set_text(sheet_info_lbl, st.connected ? "Device connected over BLE."
+                               : st.enabled   ? "Visible as Anna Hub for pairing."
+                                              : "Bluetooth is off. Turning it off frees ~38 KB internal RAM.");
+    }
+}
+
 static void sheet_wifi_sw(lv_event_t *e)
 {
     wifi_svc_set_enabled(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
     quick_panel_refresh();
-    lv_async_call(sheet_reopen_async, (void *)(intptr_t)WIFI);
+    sheet_update_wifi();
 }
 
 static void sheet_bt_sw(lv_event_t *e)
 {
-    esp_err_t err = bt_svc_set_enabled(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
+    lv_obj_t *sw = lv_event_get_target_obj(e);
+    esp_err_t err = bt_svc_set_enabled(lv_obj_has_state(sw, LV_STATE_CHECKED));
     quick_panel_refresh();
     if (err == ESP_ERR_NO_MEM) {
         ui_toast_show("Not enough memory for Bluetooth, try again");
@@ -285,15 +322,21 @@ static void sheet_bt_sw(lv_event_t *e)
     } else if (err != ESP_OK) {
         ui_toast_show("Bluetooth error");
     }
-    lv_async_call(sheet_reopen_async, (void *)(intptr_t)BT);
+    bt_svc_status_t st;
+    bt_svc_get_status(&st);
+    lv_obj_set_state(sw, LV_STATE_CHECKED, st.enabled);
+    sheet_update_bt();
 }
 
 static void sheet_sound_sw(lv_event_t *e)
 {
-    ui_sound_set_enabled(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
+    bool on = lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED);
+    ui_sound_set_enabled(on);
     ui_sound_beep(1);
     quick_panel_refresh();
-    lv_async_call(sheet_reopen_async, (void *)(intptr_t)SOUND);
+    if (sheet_sw_lbl) {
+        set_text(sheet_sw_lbl, on ? "Sound on" : "Muted");
+    }
 }
 
 static void sheet_beep_clicked(lv_event_t *e)
@@ -330,6 +373,7 @@ static lv_obj_t *sheet_switch_row(lv_obj_t *parent, const char *text, bool on, l
     lv_label_set_text(lbl, text);
     lv_obj_set_style_text_font(lbl, &ui_font_20, 0);
     lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT), 0);
+    sheet_sw_lbl = lbl;
 
     lv_obj_t *sw = lv_switch_create(row);
     lv_obj_set_size(sw, 64, 34);
@@ -425,30 +469,22 @@ static void sheet_open(int tile_id)
         wifi_svc_status_t st;
         wifi_svc_get_status(&st);
         sheet_switch_row(body, st.state != WIFI_SVC_OFF ? "On" : "Off", st.state != WIFI_SVC_OFF, sheet_wifi_sw);
-        lv_obj_t *info = lv_label_create(body);
-        lv_obj_set_width(info, lv_pct(100));
-        lv_label_set_long_mode(info, LV_LABEL_LONG_MODE_WRAP);
-        lv_obj_set_style_text_font(info, &ui_font_16, 0);
-        lv_obj_set_style_text_color(info, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-        if (st.state == WIFI_SVC_CONNECTED) {
-            lv_label_set_text_fmt(info, "Connected to %s\nIP: %s  (%d dBm)", st.ssid, st.ip, st.rssi);
-        } else if (st.state == WIFI_SVC_CONNECTING) {
-            lv_label_set_text_fmt(info, "Connecting to %s...", st.ssid);
-        } else {
-            lv_label_set_text(info, "Tap Details to scan and join a network.");
-        }
+        sheet_info_lbl = lv_label_create(body);
+        lv_obj_set_width(sheet_info_lbl, lv_pct(100));
+        lv_label_set_long_mode(sheet_info_lbl, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_style_text_font(sheet_info_lbl, &ui_font_16, 0);
+        lv_obj_set_style_text_color(sheet_info_lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        sheet_update_wifi();
     } else if (tile_id == BT) {
         bt_svc_status_t st;
         bt_svc_get_status(&st);
         sheet_switch_row(body, st.enabled ? "On" : "Off", st.enabled, sheet_bt_sw);
-        lv_obj_t *info = lv_label_create(body);
-        lv_obj_set_width(info, lv_pct(100));
-        lv_label_set_long_mode(info, LV_LABEL_LONG_MODE_WRAP);
-        lv_obj_set_style_text_font(info, &ui_font_16, 0);
-        lv_obj_set_style_text_color(info, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-        lv_label_set_text(info, st.connected ? "Device connected over BLE."
-                              : st.enabled   ? "Visible as Anna Hub for pairing."
-                                             : "Bluetooth is off. Turning it off frees ~38 KB internal RAM.");
+        sheet_info_lbl = lv_label_create(body);
+        lv_obj_set_width(sheet_info_lbl, lv_pct(100));
+        lv_label_set_long_mode(sheet_info_lbl, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_style_text_font(sheet_info_lbl, &ui_font_16, 0);
+        lv_obj_set_style_text_color(sheet_info_lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        sheet_update_bt();
     } else if (tile_id == NIGHT) {
         ui_look_mode_t cur = ui_look_mode_get();
         sheet_option_btn(body, "Day (Default)", "Light dawn ridge", cur == UI_LOOK_DAY,
