@@ -52,14 +52,20 @@ pixel-art farm life game with a village, shops, villagers and mini games running
    ```
 3. On the board: **Settings > WiFi > Scan**, pick your network and enter the password (2.4 GHz only).
 
-### Updating over WiFi
+### Updating over WiFi (Signed OTA)
 
-1. Bump `PROJECT_VER` in the top-level `CMakeLists.txt` and run `idf.py build`.
-2. Open the address shown in **Settings > Firmware update** (e.g. `http://192.168.1.x/`) from a
+1. Bump `PROJECT_VER` in the top-level `CMakeLists.txt` and build the firmware.
+2. Sign `anna_display.bin` with your offline ECDSA P-256 private key:
+   ```
+   python tools/sign_ota.py build/anna_display.bin anna_display.aota --key /path/to/anna_ota_priv.pem
+   ```
+3. Open the address shown in **Settings > Update firmware** (e.g. `http://192.168.1.x/`) from a
    computer on the same network.
-3. Choose `build/anna_display.bin`, type the 4-digit code from the screen and press **Upload**.
+4. Choose the signed `.aota` package, type the 4-digit code from the screen and press **Upload**.
 
-OTA updates the program only. Gallery pictures are written by a cable flash.
+The board verifies the board ID, SHA-256, and ECDSA P-256 signature before switching boot slots,
+and rolls back automatically if the new firmware fails health checks. Signed `.aota` packages can
+also be installed from `/sdcard/anna/firmware/`.
 
 ### Dev console (testing from a computer)
 
@@ -104,18 +110,23 @@ tools/                  image conversion and icon generation scripts (Python + P
 App callbacks run with the display lock held, so they can use LVGL directly. Long work (network,
 sensors) belongs in a service task that posts an event when it is done.
 
-## Flash layout
+## Flash layout (16 MB)
 
 | Partition | Size | Content |
 |---|---|---|
-| ota_0 / ota_1 | 3 MB each | firmware (two slots for OTA) |
-| gallery | 6 MB | SPIFFS image built from `data/gallery` |
-| user | ~4 MB | SPIFFS for notes, never overwritten by flashing |
+| `nvs` | 64 KB | WiFi, settings, BLE bonds, calibration |
+| `ota_0` / `ota_1` | 4 MB each | firmware (two A/B slots for signed OTA + rollback) |
+| `assets` | 4 MB | LittleFS for built-in wallpapers, icons, and fallback assets |
+| `user` | 3.75 MB | LittleFS for notes and active profiles (protected against silent wipe) |
+| `coredump` | 128 KB | ELF crash core dump storage |
 
 ## Notes
 
-- The SD card slot cannot be used: its pins are shared with the LCD in this BSP.
+- **MicroSD (V3.0):** supported via 1-bit SDMMC (`CLK=GPIO2`, `CMD=GPIO1`, `D0=GPIO4`; `EXIO4/P3`
+  left pulled high) after display init locks ST7701 SPI commands. FAT32 cards only; gallery photos
+  are read from `/sdcard/anna/gallery/` when mounted.
 - The ESP32-S3 has Bluetooth Low Energy only (no Classic Bluetooth / file sharing to phones).
+- Backlight on V3.0 is on/off only (`EXIO2/P1`); the onboard buzzer (`EXIO6/P5`) is muted by default.
 - If WiFi works but the board cannot be reached from a laptop, check that both are on the same
   access point (some WiFi extenders isolate clients).
 
