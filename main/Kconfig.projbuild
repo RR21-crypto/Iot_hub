@@ -15,4 +15,11 @@ menu "Anna Hub Test Hooks (OFF for normal builds)"
             rolls back a pending OTA image after the health check deadline (~30 s).
             Must stay disabled in normal builds.
 
+    config ANNA_TEST_ASSET_TOOLS
+        bool "Enable console /assets upload/delete commands (bench asset_put/asset_rm)"
+        default n
+        help
+            Test-only console helpers for uploading or deleting test files in /assets
+            over USB serial. Must stay disabled in normal builds.
+
 endmenu

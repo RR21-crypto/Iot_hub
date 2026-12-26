@@ -14,7 +14,9 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#ifdef CONFIG_ANNA_TEST_ASSET_TOOLS
 #include "mbedtls/base64.h"
+#endif
 #include "mqtt_client.h"
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
@@ -478,6 +480,10 @@ static void cmd_bench(const char *args)
                 printf("coredump: none (%s)\n", esp_err_to_name(err));
             }
         }
+    } else if (strncmp(args, "heapcheck", 9) == 0) {
+        bool ok = heap_caps_check_integrity_all(true);
+        printf("heapcheck: %s\n", ok ? "OK" : "CORRUPT");
+#ifdef CONFIG_ANNA_TEST_ASSET_TOOLS
     } else if (strncmp(args, "asset_put ", 10) == 0) {
         char name[32], b64[128];
         if (sscanf(args + 10, "%31s %127s", name, b64) == 2 && !strchr(name, '/') && !strstr(name, "..")) {
@@ -507,8 +513,9 @@ static void cmd_bench(const char *args)
             snprintf(path, sizeof(path), STORAGE_ASSETS_PATH "/%s", name);
             printf("rm %s -> %d\n", path, remove(path));
         }
+#endif
     } else {
-        printf("usage: bench [mem|ui [pill|panel|swipe|all] [secs]|coex [uri] [secs]|bl on|off|buzzer [ms]|coredump [clear]|asset_put|asset_rm]\n");
+        printf("usage: bench [mem|heapcheck|ui [pill|panel|swipe|all] [secs]|coex [uri] [secs]|bl on|off|buzzer [ms]|coredump [clear]]\n");
     }
 }
 
