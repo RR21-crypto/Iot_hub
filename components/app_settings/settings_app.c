@@ -307,6 +307,14 @@ static void look_mode_clicked(lv_event_t *e)
     lv_async_call(rebuild_display_async, NULL);
 }
 
+static void sleep_timeout_clicked(lv_event_t *e)
+{
+    uint16_t sec = (uint16_t)(uintptr_t)lv_event_get_user_data(e);
+    ui_screen_timeout_set(sec);
+    ui_sound_beep(1);
+    lv_async_call(rebuild_display_async, NULL);
+}
+
 static void display_page(void)
 {
     // Appearance: Day / Night / Auto (18:00 - 06:00)
@@ -335,6 +343,30 @@ static void display_page(void)
     lv_obj_set_style_text_font(hint, &ui_font_14, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
     lv_label_set_text(hint, "Auto uses Night look from 18:00 to 06:00.");
+
+    // Auto screen off timeout
+    lv_obj_t *scard = ui_card_create(root, NULL);
+    lv_label_set_text(lv_label_create(scard), "Auto screen off");
+    lv_obj_t *srow = row_create(scard);
+    lv_obj_set_style_pad_column(srow, 8, 0);
+    static const char *const slabels[] = { "Never", "1m", "5m", "15m" };
+    static const uint16_t svals[] = { 0, 60, 300, 900 };
+    uint16_t cur_s = ui_screen_timeout_get();
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *btn = lv_button_create(srow);
+        lv_obj_set_height(btn, 38);
+        lv_obj_set_flex_grow(btn, 1);
+        lv_obj_set_style_radius(btn, 14, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        bool active = cur_s == svals[i];
+        lv_obj_set_style_bg_color(btn, lv_color_hex(active ? UI_COLOR_ACCENT : UI_COLOR_TRACK), 0);
+        lv_obj_set_style_text_color(btn, active ? lv_color_white() : lv_color_hex(UI_COLOR_TEXT), 0);
+        lv_obj_add_event_cb(btn, sleep_timeout_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)svals[i]);
+        lv_obj_t *lbl = lv_label_create(btn);
+        lv_label_set_text(lbl, slabels[i]);
+        lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
+        lv_obj_center(lbl);
+    }
 
     switch_create("Sound", "Beeps, for example when a timer is done.", ui_sound_is_enabled(), sound_changed);
     switch_create("Show FPS / CPU", "Bottom left: frames per second and CPU load.", ui_perf_monitor_get(), fps_changed);

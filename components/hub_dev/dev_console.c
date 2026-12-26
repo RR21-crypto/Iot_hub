@@ -23,6 +23,7 @@
 #include "hub_cmd.h"
 #include "ui/gestures.h"
 #include "ui/motion.h"
+#include "ui/notif_shade.h"
 #include "ui/ui_common.h"
 #include "services/dev_console.h"
 
@@ -195,7 +196,7 @@ static void cmd_help(const char *args);
 static void cmd_say(const char *args)
 {
     bsp_display_lock(0);
-    ui_toast_show(*args ? args : "Hello");
+    notif_shade_push(LV_SYMBOL_BELL, "Hub", *args ? args : "Hello", true);
     bsp_display_unlock();
     printf("@@ok\n");
 }

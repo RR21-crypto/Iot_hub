@@ -8,9 +8,11 @@
 #include "ui/statusbar.h"
 
 static lv_obj_t *lbl_date;
+static lv_obj_t *notif_dot;
 static lv_obj_t *lbl_wifi;
 static lv_obj_t *lbl_bt;
 static bool wifi_on, bt_on, bt_conn;
+static int notif_unread;
 
 static lv_obj_t *icon_create(lv_obj_t *bar, const char *symbol, int x)
 {
@@ -34,6 +36,15 @@ void statusbar_create(void)
     lv_label_set_text(lbl_date, APP_DISPLAY_NAME);      // until the time is known
     lv_obj_set_style_text_font(lbl_date, &ui_font_14, 0);
     lv_obj_align(lbl_date, LV_ALIGN_LEFT_MID, 0, 0);
+
+    notif_dot = lv_obj_create(bar);
+    lv_obj_remove_style_all(notif_dot);
+    lv_obj_set_size(notif_dot, 8, 8);
+    lv_obj_set_style_radius(notif_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(notif_dot, lv_color_hex(UI_COLOR_ACCENT), 0);
+    lv_obj_set_style_bg_opa(notif_dot, LV_OPA_COVER, 0);
+    lv_obj_align(notif_dot, LV_ALIGN_LEFT_MID, 96, 0);
+    lv_obj_add_flag(notif_dot, LV_OBJ_FLAG_HIDDEN);
 
     lbl_wifi = icon_create(bar, LV_SYMBOL_WIFI, 0);
     lbl_bt = icon_create(bar, LV_SYMBOL_BLUETOOTH, -32);
@@ -72,6 +83,20 @@ void statusbar_set_bt(bool enabled, bool connected)
     }
 }
 
+void statusbar_set_notif_count(int unread)
+{
+    notif_unread = unread;
+    if (!notif_dot) {
+        return;
+    }
+    lv_obj_set_style_bg_color(notif_dot, lv_color_hex(UI_COLOR_ACCENT), 0);
+    if (unread > 0) {
+        lv_obj_remove_flag(notif_dot, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(notif_dot, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void statusbar_apply_theme(void)
 {
     if (lbl_date) {
@@ -79,4 +104,5 @@ void statusbar_apply_theme(void)
     }
     statusbar_set_wifi(wifi_on);
     statusbar_set_bt(bt_on, bt_conn);
+    statusbar_set_notif_count(notif_unread);
 }

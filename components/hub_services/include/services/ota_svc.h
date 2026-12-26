@@ -45,6 +45,11 @@ bool ota_svc_is_pending_verify(void);
 esp_err_t ota_svc_install_file(const char *path);
 
 /**
+ * @brief Pop the latest HTTP notification received on POST /notify (thread-safe).
+ */
+bool ota_svc_take_notify(char *title, size_t title_sz, char *body, size_t body_sz);
+
+/**
  * @brief Register the 'ota' dev console command (status / rollback / install).
  */
 void ota_svc_register_console(void);

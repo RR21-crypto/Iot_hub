@@ -8,11 +8,13 @@
 #include "app_sm.h"
 #include "services/bt_svc.h"
 #include "services/ota_health.h"
+#include "services/ota_svc.h"
 #include "services/time_svc.h"
 #include "ui/gestures.h"
 #include "ui/island.h"
 #include "ui/launcher.h"
 #include "ui/motion.h"
+#include "ui/notif_shade.h"
 #include "ui/quick_panel.h"
 #include "ui/recents.h"
 #include "ui/statusbar.h"
@@ -52,6 +54,7 @@ static lv_obj_t *create_app_screen(const char *title, bool fullscreen, lv_obj_t 
 static void switch_begin(bool opening)
 {
     if (!opening) {
+        gestures_set_game_mode(false);
         recents_capture();
     }
     motion_reveal_begin();
@@ -76,6 +79,7 @@ static void on_tick(void)
     if (has_time) {
         ui_look_auto_tick(now.tm_hour);
     }
+    ui_screen_timeout_tick();
     ota_health_tick(unlock_display, lock_display);
 }
 
@@ -121,7 +125,16 @@ static void on_hub_event(hub_event_id_t event, int arg)
     case HUB_EVT_BT_MESSAGE: {
         char text[BT_SVC_MESSAGE_LEN + 1];
         if (bt_svc_get_message(text, sizeof(text))) {
-            island_message(LV_SYMBOL_BLUETOOTH, text);
+            notif_shade_push(LV_SYMBOL_BLUETOOTH, "Bluetooth", text, true);
+            ui_sound_beep(1);
+        }
+        break;
+    }
+    case HUB_EVT_NOTIFY: {
+        char title[28], text[112];
+        if (ota_svc_take_notify(title, sizeof(title), text, sizeof(text))) {
+            notif_shade_push(LV_SYMBOL_BELL, title, text, true);
+            ui_sound_beep(1);
         }
         break;
     }
@@ -158,6 +171,7 @@ esp_err_t hub_shell_start(void)
     ui_sound_init();
     statusbar_create();
     quick_panel_create();
+    notif_shade_create();
     bool ok = launcher_create(app_sm_request_open) != NULL;
     gestures_create();
     unlock_display();
