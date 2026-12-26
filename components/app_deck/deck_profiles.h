@@ -1,10 +1,12 @@
 /*
- * Stream Deck JSON profile loader (MicroSD /sdcard/anna/deck.json -> LittleFS /user/deck.json -> defaults).
+ * Stream Deck JSON profile loader & editor
+ * (MicroSD /sdcard/anna/deck.json -> LittleFS /user/deck.json -> defaults).
  */
 #pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "esp_err.h"
 #include "services/mqtt_svc.h"
 
 #define DECK_MAX_PROFILES   6
@@ -14,6 +16,7 @@ typedef enum {
     DECK_KEY_BLE_KEY = 0,       // USB HID keyboard shortcut (mod + keycode)
     DECK_KEY_BLE_MEDIA,         // USB HID Consumer Control media key
     DECK_KEY_MQTT,              // Stateful MQTT toggle/command key
+    DECK_KEY_EMPTY,             // Cleared / unassigned slot (+ to configure)
 } deck_key_kind_t;
 
 typedef struct {
@@ -40,3 +43,18 @@ void deck_profiles_load(void);
 int deck_profiles_count(void);
 
 const deck_profile_t *deck_profiles_get(int index);
+
+/**
+ * @brief Replace a key in a profile and save all profiles to /user/deck.json
+ */
+esp_err_t deck_profiles_set_key(int profile_idx, int key_idx, const deck_key_t *key);
+
+/**
+ * @brief Reset custom /user/deck.json back to built-in presets
+ */
+esp_err_t deck_profiles_reset_defaults(void);
+
+/**
+ * @brief Export current profiles to /sdcard/anna/deck.json (requires mounted MicroSD)
+ */
+esp_err_t deck_profiles_export_sd(void);

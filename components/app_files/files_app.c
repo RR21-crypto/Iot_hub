@@ -66,7 +66,7 @@ static struct {
 
     root_kind_t kind;
     char rel_path[192];                 // "" at root, or "/sub/dir"
-    file_entry_t entries[MAX_ENTRIES];
+    file_entry_t *entries;              // PSRAM-allocated while app is open
     int entry_count;
 
     // Preview state
@@ -240,6 +240,9 @@ static int entry_cmp(const void *a, const void *b)
 static void scan_current_dir(void)
 {
     f.entry_count = 0;
+    if (!f.entries) {
+        return;
+    }
     bool use_sd = (f.kind == ROOT_SD);
     if (use_sd && !sd_svc_is_mounted()) {
         return;
@@ -645,7 +648,7 @@ static void open_file_preview(const file_entry_t *ent)
 static void entry_clicked(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (idx < 0 || idx >= f.entry_count) {
+    if (!f.entries || idx < 0 || idx >= f.entry_count) {
         return;
     }
     file_entry_t ent = f.entries[idx];
@@ -731,6 +734,14 @@ static void refresh_storage_strip(void)
     }
 }
 
+static void mount_sd_clicked(lv_event_t *e)
+{
+    (void)e;
+    ui_sound_beep(1);
+    ui_toast_show("Mounting MicroSD...");
+    sd_svc_mount(false);
+}
+
 static void render_browser(void)
 {
     if (!f.list) {
@@ -770,13 +781,24 @@ static void render_browser(void)
     lv_obj_scroll_to_y(f.list, 0, LV_ANIM_OFF);
 
     if (f.kind == ROOT_SD && !sd_svc_is_mounted()) {
-        lv_obj_t *card = ui_card_create(f.list, "MicroSD not inserted");
+        lv_obj_t *card = ui_card_create(f.list, "MicroSD not mounted");
         lv_obj_t *hint = lv_label_create(card);
         lv_obj_set_width(hint, lv_pct(100));
         lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(hint, &ui_font_14, 0);
         lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-        lv_label_set_text(hint, "Insert a FAT32 MicroSD card to browse folders, open photos/GIFs, or install .aota editions.");
+        lv_label_set_text(hint, "Insert a FAT32 MicroSD card, then tap Mount below.");
+        lv_obj_t *btn = lv_button_create(card);
+        lv_obj_set_size(btn, lv_pct(100), 42);
+        lv_obj_set_style_radius(btn, 14, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(UI_COLOR_ACCENT), 0);
+        lv_obj_add_event_cb(btn, mount_sd_clicked, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *l = lv_label_create(btn);
+        lv_label_set_text(l, LV_SYMBOL_SD_CARD " Mount MicroSD");
+        lv_obj_set_style_text_font(l, &ui_font_16, 0);
+        lv_obj_set_style_text_color(l, lv_color_white(), 0);
+        lv_obj_center(l);
         refresh_storage_strip();
         return;
     }
@@ -824,6 +846,8 @@ static void render_browser(void)
         lv_obj_set_style_radius(badge, 10, 0);
         lv_obj_set_style_bg_color(badge, lv_color_hex(col), 0);
         lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_t *ic = lv_label_create(badge);
         lv_label_set_text(ic, sym);
         lv_obj_set_style_text_font(ic, &ui_font_16, 0);
@@ -857,6 +881,7 @@ static void files_create(lv_obj_t *parent)
 {
     memset(&f, 0, sizeof(f));
     f.root = parent;
+    f.entries = heap_caps_calloc(MAX_ENTRIES, sizeof(file_entry_t), MALLOC_CAP_SPIRAM);
     f.kind = sd_svc_is_mounted() ? ROOT_SD : ROOT_USER;
 
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
@@ -938,6 +963,8 @@ static void files_destroy(void)
     lv_async_call_cancel(rebuild_async, NULL);
     close_confirm();
     free_media();
+    free(f.entries);
+    f.entries = NULL;
     f.root = NULL;
     f.list = NULL;
     f.preview = NULL;

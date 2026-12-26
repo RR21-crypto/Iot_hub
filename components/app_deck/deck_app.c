@@ -1,7 +1,7 @@
 /*
- * Wireless Stream Deck app: 3x2 Ridge glass keys (BLE HID PC shortcuts + stateful MQTT IoT
- * toggles) with a live PC telemetry strip (CPU sparkline, RAM & temperature bars) and an
- * in-app Bluetooth/MQTT setup page.
+ * Wireless Stream Deck app: clean 3x2 Ridge glass keys (BLE HID PC shortcuts + stateful MQTT
+ * IoT toggles + empty slots) with a live PC telemetry strip, long-press in-app Key Editor
+ * (add/change/clear keys from 18 presets), and Bluetooth/MQTT/Preset Setup page.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -11,6 +11,7 @@
 #include "app_registry.h"
 #include "services/bt_svc.h"
 #include "services/mqtt_svc.h"
+#include "services/sd_svc.h"
 #include "ui/keyboard.h"
 #include "ui/motion.h"
 #include "ui/ui_common.h"
@@ -20,15 +21,20 @@
 static const char *TAG = "deck_app";
 
 #define KEY_W           146
-#define KEY_H           112
+#define KEY_H           110
 #define KEY_GAP         9
 #define SPARK_W         56
 #define SPARK_H         24
 
+typedef enum {
+    VIEW_DECK = 0,
+    VIEW_SETUP,
+    VIEW_EDIT_KEY,
+} deck_view_t;
+
 typedef struct {
     lv_obj_t *card;
     lv_obj_t *icon;
-    lv_obj_t *tag;
     lv_obj_t *title;
     lv_obj_t *sub;
 } key_ui_t;
@@ -36,7 +42,8 @@ typedef struct {
 static struct {
     lv_obj_t *root;
     int profile_idx;
-    bool in_setup;
+    deck_view_t view;
+    int edit_key_idx;
 
     // Main deck widgets
     lv_obj_t *lbl_ble;
@@ -52,12 +59,45 @@ static struct {
 
     // Setup sub-page widgets
     lv_obj_t *card_bt;
+    lv_obj_t *card_presets;
     lv_obj_t *lbl_setup_bt;
     lv_obj_t *btn_setup_bt;
     lv_obj_t *lbl_setup_mqtt;
     lv_obj_t *ta_uri;
     lv_obj_t *kb;
 } d;
+
+/* ---------- Built-in 1-tap Key Presets for the Key Editor ---------- */
+
+typedef struct {
+    const char *cat;
+    deck_key_t key;
+} key_preset_t;
+
+static const key_preset_t key_presets[] = {
+    { .cat = "PC Media",    .key = { .label = "Play / Pause", .sub = "Media",        .symbol = LV_SYMBOL_PLAY,       .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_PLAY } },
+    { .cat = "PC Media",    .key = { .label = "Next track",   .sub = "Media",        .symbol = LV_SYMBOL_RIGHT,      .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_NEXT } },
+    { .cat = "PC Media",    .key = { .label = "Previous",     .sub = "Media",        .symbol = LV_SYMBOL_LEFT,       .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_PREV } },
+    { .cat = "PC Media",    .key = { .label = "Vol up",       .sub = "Volume",       .symbol = LV_SYMBOL_VOLUME_MAX, .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_UP } },
+    { .cat = "PC Media",    .key = { .label = "Vol down",     .sub = "Volume",       .symbol = LV_SYMBOL_DOWNLOAD,   .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN } },
+    { .cat = "PC Media",    .key = { .label = "Mute audio",   .sub = "System",       .symbol = LV_SYMBOL_MUTE,       .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_MUTE } },
+
+    { .cat = "PC Shortcut", .key = { .label = "Mute mic",     .sub = "Ctrl+Shift+M", .symbol = LV_SYMBOL_MUTE,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = 0x10 } },
+    { .cat = "PC Shortcut", .key = { .label = "Screenshot",   .sub = "Win+Shift+S",  .symbol = LV_SYMBOL_IMAGE,      .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LGUI  | BT_HID_MOD_LSHIFT, .keycode = 0x16 } },
+    { .cat = "PC Shortcut", .key = { .label = "Lock PC",      .sub = "Win+L",        .symbol = LV_SYMBOL_EYE_CLOSE,  .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LGUI,  .keycode = 0x0F } },
+    { .cat = "PC Shortcut", .key = { .label = "Copy",         .sub = "Ctrl+C",       .symbol = LV_SYMBOL_FILE,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x06 } },
+    { .cat = "PC Shortcut", .key = { .label = "Paste",        .sub = "Ctrl+V",       .symbol = LV_SYMBOL_EDIT,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x19 } },
+    { .cat = "PC Shortcut", .key = { .label = "Undo",         .sub = "Ctrl+Z",       .symbol = LV_SYMBOL_LEFT,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x1D } },
+    { .cat = "PC Shortcut", .key = { .label = "Save",         .sub = "Ctrl+S",       .symbol = LV_SYMBOL_OK,         .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x16 } },
+    { .cat = "PC Shortcut", .key = { .label = "Close tab",    .sub = "Ctrl+W",       .symbol = LV_SYMBOL_EYE_CLOSE,  .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x1A } },
+    { .cat = "PC Shortcut", .key = { .label = "Terminal",     .sub = "Ctrl+`",       .symbol = LV_SYMBOL_FILE,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x35 } },
+    { .cat = "PC Shortcut", .key = { .label = "Build",        .sub = "Ctrl+Shift+B", .symbol = LV_SYMBOL_SETTINGS,   .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = 0x05 } },
+
+    { .cat = "IoT MQTT",    .key = { .label = "Desk lamp",    .sub = "Off",          .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/lamp/cmd",   .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Lab fan",      .sub = "Off",          .symbol = LV_SYMBOL_REFRESH,    .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/fan/cmd",    .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Room light",   .sub = "Off",          .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/room/light/cmd",  .pub_payload = "TOGGLE", .state_topic = "anna/room/light/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Power plug",   .sub = "Off",          .symbol = LV_SYMBOL_BELL,       .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state" } },
+};
 
 static bool state_is_on(const char *val)
 {
@@ -72,28 +112,29 @@ static bool state_is_on(const char *val)
 
 static void show_deck(void);
 static void show_setup(void);
+static void show_key_editor(int key_idx);
 
 /* ---------- live state refresh ---------- */
 
 static void refresh_badges(void)
 {
-    if (d.in_setup || !d.lbl_ble || !d.lbl_mqtt) {
+    if (d.view != VIEW_DECK || !d.lbl_ble || !d.lbl_mqtt) {
         return;
     }
     bt_svc_status_t bt;
     bt_svc_get_status(&bt);
-    lv_label_set_text(d.lbl_ble, bt.hid_ready ? LV_SYMBOL_BLUETOOTH " HID ready"
-                               : bt.connected ? LV_SYMBOL_BLUETOOTH " Connected"
-                               : bt.enabled   ? LV_SYMBOL_BLUETOOTH " Pair PC"
+    lv_label_set_text(d.lbl_ble, bt.hid_ready ? LV_SYMBOL_BLUETOOTH " HID"
+                               : bt.connected ? LV_SYMBOL_BLUETOOTH " Conn"
+                               : bt.enabled   ? LV_SYMBOL_BLUETOOTH " Pair"
                                               : LV_SYMBOL_BLUETOOTH " Off");
     lv_obj_set_style_text_color(d.lbl_ble,
         lv_color_hex(bt.hid_ready ? UI_COLOR_ACCENT : bt.enabled ? UI_COLOR_TEXT : ui_palette()->icon_off), 0);
 
     mqtt_svc_status_t mq;
     mqtt_svc_get_status(&mq);
-    lv_label_set_text(d.lbl_mqtt, mq.connected ? "MQTT online"
-                                : mq.enabled   ? "MQTT connecting"
-                                               : "MQTT off");
+    lv_label_set_text(d.lbl_mqtt, mq.connected ? "MQTT On"
+                                : mq.enabled   ? "MQTT ..."
+                                               : "MQTT Off");
     lv_obj_set_style_text_color(d.lbl_mqtt,
         lv_color_hex(mq.connected ? UI_COLOR_ACCENT : ui_palette()->icon_off), 0);
 }
@@ -104,14 +145,28 @@ static void style_key_state(int idx, const deck_key_t *dk)
         return;
     }
     key_ui_t *ku = &d.keys[idx];
+    if (dk->kind == DECK_KEY_EMPTY) {
+        ui_glass_style(ku->card);
+        lv_obj_set_style_bg_opa(ku->card, LV_OPA_20, 0);
+        lv_obj_set_style_radius(ku->card, 20, 0);
+        lv_obj_set_style_text_color(ku->icon, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        lv_obj_set_style_text_color(ku->title, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        if (ku->sub) {
+            lv_label_set_text(ku->sub, "");
+        }
+        return;
+    }
+
     bool lit = false;
     char state_text[MQTT_VALUE_LEN] = { 0 };
     if (dk->kind == DECK_KEY_MQTT) {
         if (dk->state_topic[0] && mqtt_svc_get_topic_state(dk->state_topic, state_text, sizeof(state_text))) {
             lit = state_is_on(state_text);
-            lv_label_set_text(ku->sub, state_text);
-        } else {
-            lv_label_set_text(ku->sub, dk->sub);
+            if (ku->sub) {
+                lv_label_set_text(ku->sub, state_text);
+            }
+        } else if (ku->sub) {
+            lv_label_set_text(ku->sub, dk->sub[0] ? dk->sub : "Off");
         }
     }
     if (lit) {
@@ -120,21 +175,23 @@ static void style_key_state(int idx, const deck_key_t *dk)
         lv_obj_set_style_bg_opa(ku->card, LV_OPA_90, 0);
         lv_obj_set_style_text_color(ku->icon, lv_color_hex(0x241907), 0);
         lv_obj_set_style_text_color(ku->title, lv_color_hex(0x241907), 0);
-        lv_obj_set_style_text_color(ku->sub, lv_color_hex(0x473312), 0);
-        lv_obj_set_style_text_color(ku->tag, lv_color_hex(0x473312), 0);
+        if (ku->sub) {
+            lv_obj_set_style_text_color(ku->sub, lv_color_hex(0x473312), 0);
+        }
     } else {
         ui_glass_style(ku->card);
         lv_obj_set_style_radius(ku->card, 20, 0);
         lv_obj_set_style_text_color(ku->icon, lv_color_hex(UI_COLOR_TEXT), 0);
         lv_obj_set_style_text_color(ku->title, lv_color_hex(UI_COLOR_TEXT), 0);
-        lv_obj_set_style_text_color(ku->sub, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-        lv_obj_set_style_text_color(ku->tag, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        if (ku->sub) {
+            lv_obj_set_style_text_color(ku->sub, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        }
     }
 }
 
 static void refresh_keys(void)
 {
-    if (d.in_setup) {
+    if (d.view != VIEW_DECK) {
         return;
     }
     const deck_profile_t *p = deck_profiles_get(d.profile_idx);
@@ -148,7 +205,7 @@ static void refresh_keys(void)
 
 static void refresh_pc_stats(void)
 {
-    if (d.in_setup || !d.lbl_cpu) {
+    if (d.view != VIEW_DECK || !d.lbl_cpu) {
         return;
     }
     mqtt_pc_stats_t st;
@@ -187,7 +244,7 @@ static void refresh_pc_stats(void)
 
 static void refresh_setup(void)
 {
-    if (!d.in_setup || !d.lbl_setup_bt) {
+    if (d.view != VIEW_SETUP || !d.lbl_setup_bt) {
         return;
     }
     bt_svc_status_t bt;
@@ -205,6 +262,54 @@ static void refresh_setup(void)
                                                      : "Disconnected");
 }
 
+/* ---------- async view transitions ---------- */
+
+static void next_profile_async(void *unused)
+{
+    (void)unused;
+    int n = deck_profiles_count();
+    if (n <= 1 || !d.root) {
+        return;
+    }
+    d.profile_idx = (d.profile_idx + 1) % n;
+    motion_reveal_begin();
+    show_deck();
+    motion_reveal_side(true);
+}
+
+static void open_setup_async(void *unused)
+{
+    (void)unused;
+    if (!d.root) {
+        return;
+    }
+    motion_reveal_begin();
+    show_setup();
+    motion_reveal_side(true);
+}
+
+static void open_editor_async(void *arg)
+{
+    if (!d.root) {
+        return;
+    }
+    int idx = (int)(intptr_t)arg;
+    motion_reveal_begin();
+    show_key_editor(idx);
+    motion_reveal_side(true);
+}
+
+static void return_deck_async(void *unused)
+{
+    (void)unused;
+    if (!d.root) {
+        return;
+    }
+    motion_reveal_begin();
+    show_deck();
+    motion_reveal_side(false);
+}
+
 /* ---------- actions ---------- */
 
 static void key_clicked(lv_event_t *e)
@@ -217,6 +322,10 @@ static void key_clicked(lv_event_t *e)
     const deck_key_t *dk = &p->keys[idx];
     ui_sound_beep(1);
 
+    if (dk->kind == DECK_KEY_EMPTY) {
+        lv_async_call(open_editor_async, (void *)(intptr_t)idx);
+        return;
+    }
     if (dk->kind == DECK_KEY_BLE_KEY || dk->kind == DECK_KEY_BLE_MEDIA) {
         if (!bt_svc_is_enabled()) {
             ui_toast_show("Turn on Bluetooth for PC shortcuts");
@@ -242,37 +351,29 @@ static void key_clicked(lv_event_t *e)
     }
 }
 
-static void next_profile_async(void *unused)
+static void key_long_pressed(lv_event_t *e)
 {
-    int n = deck_profiles_count();
-    if (n <= 1) {
-        return;
-    }
-    d.profile_idx = (d.profile_idx + 1) % n;
-    motion_reveal_begin();
-    show_deck();
-    motion_reveal_side(true);
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_indev_wait_release(lv_indev_active());
+    ui_sound_beep(1);
+    lv_async_call(open_editor_async, (void *)(intptr_t)idx);
 }
 
 static void next_profile_clicked(lv_event_t *e)
 {
+    (void)e;
     lv_async_call(next_profile_async, NULL);
-}
-
-static void open_setup_async(void *unused)
-{
-    motion_reveal_begin();
-    show_setup();
-    motion_reveal_side(true);
 }
 
 static void open_setup_clicked(lv_event_t *e)
 {
+    (void)e;
     lv_async_call(open_setup_async, NULL);
 }
 
 static void ble_badge_clicked(lv_event_t *e)
 {
+    (void)e;
     esp_err_t err = bt_svc_set_enabled(!bt_svc_is_enabled());
     if (err == ESP_ERR_NO_MEM) {
         ui_toast_show("Not enough memory for Bluetooth");
@@ -282,6 +383,7 @@ static void ble_badge_clicked(lv_event_t *e)
 
 static void setup_bt_toggle(lv_event_t *e)
 {
+    (void)e;
     esp_err_t err = bt_svc_set_enabled(!bt_svc_is_enabled());
     if (err == ESP_ERR_NO_MEM) {
         ui_toast_show("Not enough memory for Bluetooth");
@@ -291,6 +393,7 @@ static void setup_bt_toggle(lv_event_t *e)
 
 static void setup_bt_forget(lv_event_t *e)
 {
+    (void)e;
     if (bt_svc_clear_bonds() == ESP_OK) {
         ui_toast_show("Paired PCs cleared");
     } else {
@@ -306,10 +409,14 @@ static void hide_setup_kb(void)
     if (d.card_bt) {
         lv_obj_remove_flag(d.card_bt, LV_OBJ_FLAG_HIDDEN);
     }
+    if (d.card_presets) {
+        lv_obj_remove_flag(d.card_presets, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void setup_mqtt_save(lv_event_t *e)
 {
+    (void)e;
     const char *uri = lv_textarea_get_text(d.ta_uri);
     if (!uri[0]) {
         mqtt_svc_set_enabled(false);
@@ -324,20 +431,79 @@ static void setup_mqtt_save(lv_event_t *e)
 
 static void setup_mqtt_off(lv_event_t *e)
 {
+    (void)e;
     mqtt_svc_set_enabled(false);
     hide_setup_kb();
     refresh_setup();
 }
 
+static void setup_reset_clicked(lv_event_t *e)
+{
+    (void)e;
+    ui_sound_beep(1);
+    deck_profiles_reset_defaults();
+    d.profile_idx = 0;
+    ui_toast_show("Deck reset to built-in presets");
+}
+
+static void setup_export_sd_clicked(lv_event_t *e)
+{
+    (void)e;
+    ui_sound_beep(1);
+    if (deck_profiles_export_sd() == ESP_OK) {
+        ui_toast_show("Exported to /sdcard/anna/deck.json");
+    } else {
+        ui_toast_show("Mount MicroSD first to export");
+    }
+}
+
 static void uri_clicked(lv_event_t *e)
 {
+    (void)e;
     if (d.card_bt) {
-        lv_obj_add_flag(d.card_bt, LV_OBJ_FLAG_HIDDEN);   // move MQTT card above the keyboard
+        lv_obj_add_flag(d.card_bt, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (d.card_presets) {
+        lv_obj_add_flag(d.card_presets, LV_OBJ_FLAG_HIDDEN);
     }
     if (d.kb) {
         lv_obj_remove_flag(d.kb, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(d.kb);
     }
+}
+
+/* ---------- Key Editor actions ---------- */
+
+static void preset_picked(lv_event_t *e)
+{
+    int p_idx = (int)(intptr_t)lv_event_get_user_data(e);
+    int total = (int)(sizeof(key_presets) / sizeof(key_presets[0]));
+    if (p_idx < 0 || p_idx >= total) {
+        return;
+    }
+    ui_sound_beep(1);
+    if (deck_profiles_set_key(d.profile_idx, d.edit_key_idx, &key_presets[p_idx].key) == ESP_OK) {
+        ui_toast_show("Key saved");
+    } else {
+        ui_toast_show("Could not save key");
+    }
+    lv_async_call(return_deck_async, NULL);
+}
+
+static void clear_key_clicked(lv_event_t *e)
+{
+    (void)e;
+    deck_key_t empty = {
+        .label = "Add key",
+        .sub = "",
+        .symbol = LV_SYMBOL_PLUS,
+        .kind = DECK_KEY_EMPTY,
+    };
+    ui_sound_beep(1);
+    if (deck_profiles_set_key(d.profile_idx, d.edit_key_idx, &empty) == ESP_OK) {
+        ui_toast_show("Key cleared");
+    }
+    lv_async_call(return_deck_async, NULL);
 }
 
 /* ---------- views ---------- */
@@ -352,30 +518,114 @@ static lv_obj_t *small_btn(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *l = lv_label_create(btn);
     lv_label_set_text(l, text);
-    lv_obj_set_style_text_font(l, &ui_font_16, 0);
+    lv_obj_set_style_text_font(l, &ui_font_14, 0);
     lv_obj_center(l);
     return btn;
 }
 
+static void show_key_editor(int key_idx)
+{
+    d.view = VIEW_EDIT_KEY;
+    d.edit_key_idx = key_idx;
+    d.lbl_ble = NULL;
+    d.lbl_mqtt = NULL;
+    d.lbl_cpu = NULL;
+    d.card_bt = NULL;
+    d.card_presets = NULL;
+    d.kb = NULL;
+
+    lv_obj_clean(d.root);
+    lv_obj_set_style_pad_all(d.root, 12, 0);
+    lv_obj_set_style_pad_row(d.root, 8, 0);
+
+    char title_buf[32];
+    snprintf(title_buf, sizeof(title_buf), "Edit Key %d", key_idx + 1);
+    ui_app_title_set(d.root, title_buf);
+    ui_app_actions_clear(d.root);
+
+    // Top quick Clear / Remove Key button
+    lv_obj_t *btn_clr = lv_button_create(d.root);
+    lv_obj_set_size(btn_clr, lv_pct(100), 40);
+    lv_obj_set_style_radius(btn_clr, 14, 0);
+    lv_obj_set_style_shadow_width(btn_clr, 0, 0);
+    lv_obj_set_style_bg_color(btn_clr, lv_color_hex(0xB8463C), 0);
+    lv_obj_add_event_cb(btn_clr, clear_key_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l_clr = lv_label_create(btn_clr);
+    lv_label_set_text(l_clr, LV_SYMBOL_TRASH " Remove / Clear this key");
+    lv_obj_set_style_text_font(l_clr, &ui_font_14, 0);
+    lv_obj_set_style_text_color(l_clr, lv_color_white(), 0);
+    lv_obj_center(l_clr);
+
+    lv_obj_t *list = motion_scroller_create(d.root);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, 8, 0);
+    lv_obj_set_style_pad_hor(list, 10, 0);
+    lv_obj_set_style_pad_bottom(list, 10, 0);
+
+    int total = (int)(sizeof(key_presets) / sizeof(key_presets[0]));
+    const char *last_cat = NULL;
+    for (int i = 0; i < total; i++) {
+        if (!last_cat || strcmp(last_cat, key_presets[i].cat) != 0) {
+            last_cat = key_presets[i].cat;
+            lv_obj_t *hdr = lv_label_create(list);
+            lv_label_set_text(hdr, last_cat);
+            lv_obj_set_style_text_font(hdr, &ui_font_14, 0);
+            lv_obj_set_style_text_color(hdr, lv_color_hex(UI_COLOR_ACCENT), 0);
+            lv_obj_set_style_pad_top(hdr, i == 0 ? 0 : 6, 0);
+        }
+        const deck_key_t *pk = &key_presets[i].key;
+        lv_obj_t *row = lv_obj_create(list);
+        lv_obj_set_size(row, lv_pct(100), 50);
+        ui_glass_style(row);
+        lv_obj_set_style_radius(row, 14, 0);
+        lv_obj_set_style_pad_hor(row, 12, 0);
+        lv_obj_set_style_pad_ver(row, 6, 0);
+        lv_obj_set_style_pad_column(row, 12, 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(row, preset_picked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+
+        lv_obj_t *ic = lv_label_create(row);
+        lv_label_set_text(ic, pk->symbol);
+        lv_obj_set_style_text_font(ic, &ui_font_20, 0);
+        lv_obj_set_style_text_color(ic, lv_color_hex(UI_COLOR_TEXT), 0);
+
+        lv_obj_t *name = lv_label_create(row);
+        lv_label_set_text(name, pk->label);
+        lv_obj_set_flex_grow(name, 1);
+        lv_obj_set_style_text_font(name, &ui_font_16, 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(UI_COLOR_TEXT), 0);
+
+        lv_obj_t *sub = lv_label_create(row);
+        lv_label_set_text(sub, pk->kind == DECK_KEY_MQTT ? "MQTT" : pk->sub);
+        lv_obj_set_style_text_font(sub, &ui_font_14, 0);
+        lv_obj_set_style_text_color(sub, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    }
+}
+
 static void show_setup(void)
 {
-    d.in_setup = true;
+    d.view = VIEW_SETUP;
     d.lbl_ble = NULL;
     d.lbl_mqtt = NULL;
     d.lbl_cpu = NULL;
     lv_obj_clean(d.root);
-    lv_obj_set_style_pad_all(d.root, 12, 0);
-    lv_obj_set_style_pad_row(d.root, 10, 0);
+    lv_obj_set_style_pad_hor(d.root, 12, 0);
+    lv_obj_set_style_pad_ver(d.root, 8, 0);
+    lv_obj_set_style_pad_row(d.root, 8, 0);
     ui_app_title_set(d.root, "Deck Setup");
     ui_app_actions_clear(d.root);
 
     // Card 1: BLE HID
     lv_obj_t *c_bt = ui_card_create(d.root, "BLE HID Keyboard");
+    lv_obj_set_style_pad_ver(c_bt, 10, 0);
+    lv_obj_set_style_pad_row(c_bt, 6, 0);
     d.card_bt = c_bt;
     d.lbl_setup_bt = lv_label_create(c_bt);
     lv_obj_set_width(d.lbl_setup_bt, lv_pct(100));
     lv_label_set_long_mode(d.lbl_setup_bt, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_text_font(d.lbl_setup_bt, &ui_font_16, 0);
+    lv_obj_set_style_text_font(d.lbl_setup_bt, &ui_font_14, 0);
 
     lv_obj_t *r1 = lv_obj_create(c_bt);
     lv_obj_remove_style_all(r1);
@@ -389,6 +639,8 @@ static void show_setup(void)
 
     // Card 2: MQTT Broker
     lv_obj_t *c_mq = ui_card_create(d.root, "MQTT Broker");
+    lv_obj_set_style_pad_ver(c_mq, 10, 0);
+    lv_obj_set_style_pad_row(c_mq, 6, 0);
     d.lbl_setup_mqtt = lv_label_create(c_mq);
     lv_obj_set_style_text_font(d.lbl_setup_mqtt, &ui_font_14, 0);
     lv_obj_set_style_text_color(d.lbl_setup_mqtt, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
@@ -414,6 +666,21 @@ static void show_setup(void)
     lv_obj_set_style_bg_color(b_off, lv_color_hex(UI_COLOR_TRACK), 0);
     lv_obj_set_style_text_color(b_off, lv_color_hex(UI_COLOR_TEXT), 0);
 
+    // Card 3: Presets & MicroSD Backup
+    lv_obj_t *c_pr = ui_card_create(d.root, "Keys & Backup");
+    lv_obj_set_style_pad_ver(c_pr, 10, 0);
+    lv_obj_set_style_pad_row(c_pr, 6, 0);
+    d.card_presets = c_pr;
+    lv_obj_t *r3 = lv_obj_create(c_pr);
+    lv_obj_remove_style_all(r3);
+    lv_obj_set_size(r3, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(r3, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(r3, 10, 0);
+    small_btn(r3, "Export to SD", setup_export_sd_clicked);
+    lv_obj_t *b_rst = small_btn(r3, "Reset Defaults", setup_reset_clicked);
+    lv_obj_set_style_bg_color(b_rst, lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_obj_set_style_text_color(b_rst, lv_color_hex(UI_COLOR_TEXT), 0);
+
     d.kb = ui_keyboard_create(d.root, d.ta_uri, LV_SYMBOL_OK);
     if (d.kb) {
         lv_obj_add_flag(d.kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
@@ -426,8 +693,9 @@ static void show_setup(void)
 
 static void show_deck(void)
 {
-    d.in_setup = false;
+    d.view = VIEW_DECK;
     d.card_bt = NULL;
+    d.card_presets = NULL;
     d.lbl_setup_bt = NULL;
     d.kb = NULL;
     memset(d.keys, 0, sizeof(d.keys));
@@ -446,7 +714,7 @@ static void show_deck(void)
         ui_app_action_add(d.root, LV_SYMBOL_LIST, next_profile_clicked);
     }
 
-    // Status row: profile count on left, BLE & MQTT badges on right
+    // Compact status row: profile index + hint on left, BLE & MQTT status on right
     lv_obj_t *srow = lv_obj_create(d.root);
     lv_obj_remove_style_all(srow);
     lv_obj_set_size(srow, lv_pct(100), 22);
@@ -454,7 +722,7 @@ static void show_deck(void)
     lv_obj_set_flex_align(srow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     lv_obj_t *pinfo = lv_label_create(srow);
-    lv_label_set_text_fmt(pinfo, "Profile %d / %d", d.profile_idx + 1, deck_profiles_count());
+    lv_label_set_text_fmt(pinfo, "%d/%d · Hold key to edit", d.profile_idx + 1, deck_profiles_count());
     lv_obj_set_style_text_font(pinfo, &ui_font_14, 0);
     lv_obj_set_style_text_color(pinfo, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
 
@@ -462,7 +730,7 @@ static void show_deck(void)
     lv_obj_remove_style_all(badges);
     lv_obj_set_size(badges, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(badges, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(badges, 14, 0);
+    lv_obj_set_style_pad_column(badges, 12, 0);
 
     d.lbl_mqtt = lv_label_create(badges);
     lv_obj_set_style_text_font(d.lbl_mqtt, &ui_font_14, 0);
@@ -471,7 +739,7 @@ static void show_deck(void)
     lv_obj_add_flag(d.lbl_ble, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(d.lbl_ble, ble_badge_clicked, LV_EVENT_CLICKED, NULL);
 
-    // 3x2 key grid
+    // Clean, uncluttered 3x2 key grid
     lv_obj_t *grid = lv_obj_create(d.root);
     lv_obj_remove_style_all(grid);
     lv_obj_set_size(grid, lv_pct(100), KEY_H * 2 + KEY_GAP);
@@ -490,35 +758,42 @@ static void show_deck(void)
             lv_obj_set_style_radius(card, 20, 0);
             lv_obj_set_style_bg_color(card, lv_color_hex(UI_COLOR_ACCENT), LV_STATE_PRESSED);
             lv_obj_set_style_bg_opa(card, LV_OPA_40, LV_STATE_PRESSED);
-            lv_obj_set_style_pad_all(card, 12, 0);
+            lv_obj_set_style_pad_all(card, 14, 0);
             lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_add_event_cb(card, key_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+            lv_obj_add_event_cb(card, key_clicked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+            lv_obj_add_event_cb(card, key_long_pressed, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
 
             lv_obj_t *icon = lv_label_create(card);
-            lv_label_set_text(icon, dk->symbol);
+            lv_label_set_text(icon, dk->symbol ? dk->symbol : LV_SYMBOL_SETTINGS);
             lv_obj_set_style_text_font(icon, &ui_font_24, 0);
-            lv_obj_align(icon, LV_ALIGN_TOP_LEFT, 0, 0);
-
-            lv_obj_t *tag = lv_label_create(card);
-            lv_label_set_text(tag, dk->kind == DECK_KEY_MQTT ? "MQTT" : "BLE");
-            lv_obj_set_style_text_font(tag, &ui_font_14, 0);
-            lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, 0, 2);
 
             lv_obj_t *title = lv_label_create(card);
             lv_label_set_text(title, dk->label);
             lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_DOTS);
-            lv_obj_set_width(title, KEY_W - 24);
+            lv_obj_set_width(title, KEY_W - 28);
             lv_obj_set_style_text_font(title, &ui_font_16, 0);
-            lv_obj_align(title, LV_ALIGN_BOTTOM_LEFT, 0, -20);
 
-            lv_obj_t *sub = lv_label_create(card);
-            lv_label_set_text(sub, dk->sub);
-            lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
-            lv_obj_set_width(sub, KEY_W - 24);
-            lv_obj_set_style_text_font(sub, &ui_font_14, 0);
-            lv_obj_align(sub, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+            lv_obj_t *sub = NULL;
+            if (dk->kind == DECK_KEY_EMPTY) {
+                lv_obj_align(icon, LV_ALIGN_CENTER, 0, -10);
+                lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_align(title, LV_ALIGN_CENTER, 0, 18);
+            } else if (dk->kind == DECK_KEY_MQTT) {
+                lv_obj_align(icon, LV_ALIGN_TOP_LEFT, 0, 0);
+                lv_obj_align(title, LV_ALIGN_BOTTOM_LEFT, 0, -18);
+                sub = lv_label_create(card);
+                lv_label_set_text(sub, dk->sub[0] ? dk->sub : "Off");
+                lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
+                lv_obj_set_width(sub, KEY_W - 28);
+                lv_obj_set_style_text_font(sub, &ui_font_14, 0);
+                lv_obj_align(sub, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+            } else {
+                // Clean breathable BLE key: Icon + Label only (no cluttered corner badges)
+                lv_obj_align(icon, LV_ALIGN_TOP_LEFT, 0, 2);
+                lv_obj_align(title, LV_ALIGN_BOTTOM_LEFT, 0, -2);
+            }
 
-            d.keys[i] = (key_ui_t) { card, icon, tag, title, sub };
+            d.keys[i] = (key_ui_t) { card, icon, title, sub };
         }
     }
 
@@ -609,15 +884,17 @@ static void deck_destroy(void)
 {
     lv_async_call_cancel(next_profile_async, NULL);
     lv_async_call_cancel(open_setup_async, NULL);
+    lv_async_call_cancel(open_editor_async, NULL);
+    lv_async_call_cancel(return_deck_async, NULL);
     d.root = NULL;
 }
 
 static bool deck_back(void)
 {
-    if (!d.in_setup) {
+    if (d.view == VIEW_DECK) {
         return false;
     }
-    if (d.kb && !lv_obj_has_flag(d.kb, LV_OBJ_FLAG_HIDDEN)) {
+    if (d.view == VIEW_SETUP && d.kb && !lv_obj_has_flag(d.kb, LV_OBJ_FLAG_HIDDEN)) {
         hide_setup_kb();
         return true;
     }
@@ -645,7 +922,7 @@ static void deck_event(hub_event_id_t event, int arg)
         if (d.profile_idx >= deck_profiles_count()) {
             d.profile_idx = 0;
         }
-        if (!d.in_setup && d.root) {
+        if (d.view == VIEW_DECK && d.root) {
             show_deck();
         }
         break;

@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "app_registry.h"
@@ -39,9 +40,9 @@ static struct {
     lv_obj_t *lbl_flash;
     store_tab_t tab;
 
-    store_pack_t packs[STORE_MAX_PACKS];
+    store_pack_t *packs;                // PSRAM-allocated while app is open
     int pack_count;
-    store_edition_t editions[STORE_MAX_EDITIONS];
+    store_edition_t *editions;          // PSRAM-allocated while app is open
     int edition_count;
 } s;
 
@@ -126,6 +127,7 @@ static lv_obj_t *item_card_create(lv_obj_t *parent, uint32_t badge_color, const 
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t *badge = lv_obj_create(card);
     lv_obj_remove_style_all(badge);
@@ -133,6 +135,8 @@ static lv_obj_t *item_card_create(lv_obj_t *parent, uint32_t badge_color, const 
     lv_obj_set_style_radius(badge, 14, 0);
     lv_obj_set_style_bg_color(badge, lv_color_hex(badge_color), 0);
     lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *sym = lv_label_create(badge);
     lv_label_set_text(sym, symbol);
     lv_obj_set_style_text_font(sym, &ui_font_20, 0);
@@ -145,6 +149,8 @@ static lv_obj_t *item_card_create(lv_obj_t *parent, uint32_t badge_color, const 
     lv_obj_set_height(col, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(col, 2, 0);
+    lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(col, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t *l_title = lv_label_create(col);
     lv_label_set_text(l_title, title);
@@ -187,7 +193,7 @@ static lv_obj_t *item_card_create(lv_obj_t *parent, uint32_t badge_color, const 
 static void pack_btn_clicked(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (idx < 0 || idx >= s.pack_count) {
+    if (!s.packs || idx < 0 || idx >= s.pack_count) {
         return;
     }
     const store_pack_t *p = &s.packs[idx];
@@ -210,7 +216,7 @@ static void pack_btn_clicked(lv_event_t *e)
 
 static void render_packs(void)
 {
-    s.pack_count = store_svc_list_packs(s.packs, STORE_MAX_PACKS);
+    s.pack_count = s.packs ? store_svc_list_packs(s.packs, STORE_MAX_PACKS) : 0;
     if (s.pack_count == 0) {
         lv_obj_t *lbl = lv_label_create(s.list);
         lv_label_set_text(lbl, "No content packs available.");
@@ -299,7 +305,7 @@ static void edition_worker(void *arg)
 static void edition_install_clicked(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (edition_busy || idx < 0 || idx >= s.edition_count) {
+    if (edition_busy || !s.editions || idx < 0 || idx >= s.edition_count) {
         return;
     }
     edition_busy = true;
@@ -320,7 +326,7 @@ static void render_editions(void)
     item_card_create(s.list, 0x4F8446, LV_SYMBOL_OK, "Anna Hub OS", cur_sub,
                      "Running", false, false, NULL, NULL);
 
-    s.edition_count = store_svc_list_editions(s.editions, STORE_MAX_EDITIONS);
+    s.edition_count = s.editions ? store_svc_list_editions(s.editions, STORE_MAX_EDITIONS) : 0;
     for (int i = 0; i < s.edition_count; i++) {
         char sz[24], sub[64];
         fmt_bytes(sz, sizeof(sz), s.editions[i].size_bytes);
@@ -414,6 +420,8 @@ static void store_create(lv_obj_t *parent)
     memset(&s, 0, sizeof(s));
     s.root = parent;
     s.tab = saved_tab;
+    s.packs = heap_caps_calloc(STORE_MAX_PACKS, sizeof(store_pack_t), MALLOC_CAP_SPIRAM);
+    s.editions = heap_caps_calloc(STORE_MAX_EDITIONS, sizeof(store_edition_t), MALLOC_CAP_SPIRAM);
 
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 10, 0);
@@ -474,6 +482,10 @@ static void store_create(lv_obj_t *parent)
 static void store_destroy(void)
 {
     lv_async_call_cancel(rebuild_async, NULL);
+    free(s.packs);
+    free(s.editions);
+    s.packs = NULL;
+    s.editions = NULL;
     s.root = NULL;
     s.list = NULL;
 }
