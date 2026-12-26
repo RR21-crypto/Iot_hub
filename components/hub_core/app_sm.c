@@ -81,11 +81,6 @@ static bool enqueue(const app_msg_t *msg, TickType_t wait_ticks)
     return true;
 }
 
-static void back_pressed(void)
-{
-    app_sm_request_close();
-}
-
 static bool action_open_app(const app_msg_t *msg)
 {
     const app_desc_t *app = app_registry_get((size_t)msg->arg);
@@ -94,13 +89,19 @@ static bool action_open_app(const app_msg_t *msg)
         return false;
     }
     lv_obj_t *content = NULL;
-    active_screen = sm_hooks.create_app_screen(app->name, app->fullscreen, back_pressed, &content);
+    active_screen = sm_hooks.create_app_screen(app->name, app->fullscreen, &content);
     if (!active_screen || !content) {
         return false;
     }
     active_app = app;
     app->create(content);
+    if (sm_hooks.switch_begin) {
+        sm_hooks.switch_begin(true);
+    }
     lv_screen_load(active_screen);
+    if (sm_hooks.switch_end) {
+        sm_hooks.switch_end(true);
+    }
     ESP_LOGI(TAG, "opened app '%s' (stack left: %u bytes)",
              app->name, (unsigned)uxTaskGetStackHighWaterMark(NULL));
     return true;
@@ -108,9 +109,14 @@ static bool action_open_app(const app_msg_t *msg)
 
 static bool action_close_app(const app_msg_t *msg)
 {
-    (void)msg;
+    if (msg->arg && active_app && active_app->on_back && active_app->on_back()) {
+        return false;       // the app closed a sub-page and stays open
+    }
     if (active_app && active_app->destroy) {
         active_app->destroy();
+    }
+    if (sm_hooks.switch_begin) {
+        sm_hooks.switch_begin(false);
     }
     if (sm_hooks.get_home_screen) {
         lv_obj_t *home = sm_hooks.get_home_screen();
@@ -120,6 +126,9 @@ static bool action_close_app(const app_msg_t *msg)
     }
     if (active_screen) {
         lv_obj_delete(active_screen);
+    }
+    if (sm_hooks.switch_end) {
+        sm_hooks.switch_end(false);
     }
     ESP_LOGI(TAG, "closed app '%s'", active_app ? active_app->name : "?");
     active_app = NULL;
@@ -154,7 +163,7 @@ static void state_enter(app_state_t state)
 {
     if (state == APP_STATE_HOME && sm_hooks.get_home_screen) {
         lv_obj_t *home = sm_hooks.get_home_screen();
-        if (home) {
+        if (home && lv_screen_active() != home) {
             lv_screen_load(home);
         }
     } else if (state == APP_STATE_ERROR && sm_hooks.create_error_screen) {
@@ -244,6 +253,17 @@ void app_sm_request_close(void)
 {
     const app_msg_t msg = { .nav = APP_NAV_CLOSE };
     enqueue(&msg, pdMS_TO_TICKS(50));
+}
+
+void app_sm_request_back(void)
+{
+    const app_msg_t msg = { .nav = APP_NAV_CLOSE, .arg = 1 };
+    enqueue(&msg, 0);
+}
+
+const app_desc_t *app_sm_active_app(void)
+{
+    return active_app;
 }
 
 app_state_t app_sm_get_state(void)

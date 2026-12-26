@@ -1,10 +1,11 @@
 /*
- * Quick panel: slides down from the top (tap or swipe down on the status bar).
- * WiFi and Bluetooth on/off tiles with their status. Close it by tapping outside,
- * swiping up on it, or with its arrow button.
+ * Control Center: full-screen page with WiFi, Bluetooth, MicroSD, screen, sound and system tiles.
+ * Swipe down from the top edge to open (gestures.h), swipe up anywhere on it to close.
  * Call every function with the display lock held.
  */
 #pragma once
+
+#include <stdbool.h>
 
 void quick_panel_create(void);
 
@@ -12,7 +13,11 @@ void quick_panel_open(void);
 
 void quick_panel_close(void);
 
+bool quick_panel_is_open(void);
+
 /**
- * @brief Update tiles and texts (call when WiFi/Bluetooth state changes)
+ * @brief Update tiles and texts now (while open they also refresh every second)
  */
 void quick_panel_refresh(void);
+
+void quick_panel_apply_theme(void);

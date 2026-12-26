@@ -10,10 +10,12 @@
 #define NOTES_MAX_COUNT     50
 #define NOTES_MAX_LEN       1024    // characters per note
 #define NOTES_TITLE_LEN     40
+#define NOTES_PREVIEW_LEN   80
 
 typedef struct {
     uint32_t id;
-    char title[NOTES_TITLE_LEN];    // first line of the note
+    char title[NOTES_TITLE_LEN];        // first line of the note
+    char preview[NOTES_PREVIEW_LEN];    // start of the text after it, line breaks as blanks
 } note_info_t;
 
 /**
