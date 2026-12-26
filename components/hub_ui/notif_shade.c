@@ -18,7 +18,7 @@
 
 #define NOTIF_MAX       12
 #define ANIM_MS         210
-#define MAX_STEP        84
+#define MAX_STEP        60
 
 typedef struct {
     char icon[8];
