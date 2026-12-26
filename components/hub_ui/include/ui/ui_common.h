@@ -159,6 +159,16 @@ void ui_screen_timeout_tick(void);
 void ui_glass_style(lv_obj_t *obj);
 
 /**
+ * @brief Solid opaque card style for items inside fast motion_scroller sheets (zero alpha-blend)
+ */
+void ui_solid_card_style(lv_obj_t *obj);
+
+/**
  * @brief Rounded panel ("card") that stacks its children vertically
  */
 lv_obj_t *ui_card_create(lv_obj_t *parent, const char *title);
+
+/**
+ * @brief Opaque rounded card for fast-scrolling sheets; non-clickable so drags scroll cleanly
+ */
+lv_obj_t *ui_solid_card_create(lv_obj_t *parent, const char *title);

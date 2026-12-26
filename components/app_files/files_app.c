@@ -855,7 +855,7 @@ static void render_browser(void)
         const file_entry_t *ent = &f.entries[i];
         lv_obj_t *row = lv_obj_create(f.list);
         lv_obj_set_size(row, lv_pct(100), 54);
-        ui_glass_style(row);
+        ui_solid_card_style(row);
         lv_obj_set_style_radius(row, 14, 0);
         lv_obj_set_style_pad_hor(row, 12, 0);
         lv_obj_set_style_pad_ver(row, 6, 0);
