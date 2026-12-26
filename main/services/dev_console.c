@@ -26,7 +26,7 @@ static const char *TAG = "dev_console";
 
 #define CONSOLE_LINE_LEN    160
 #define CONSOLE_MAX_CMDS    8
-#define CONSOLE_TASK_STACK  6144
+#define CONSOLE_TASK_STACK  10240
 #define CONSOLE_TASK_PRIO   2
 #define CONSOLE_POLL_MS     10
 #define SHOT_ROW_BYTES      (BSP_LCD_H_RES * 2)

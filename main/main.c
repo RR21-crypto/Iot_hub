@@ -1,9 +1,10 @@
 /*
  * Anna Hub for the Waveshare ESP32-S3-Touch-LCD-4 (V3.0).
  *
- * Boot: storage -> RTC/time -> display -> state machine -> UI -> INIT_DONE -> WiFi.
- * After that everything is driven by core/app_sm.c; apps live in apps/ (see core/app_registry.h).
- * This file only wires the modules together.
+ * Boot: storage -> RTC/time -> display (locks ST7701 SPI cmds) -> MicroSD worker ->
+ *       state machine -> UI -> INIT_DONE -> dev console -> WiFi.
+ * Rollback is NOT cancelled here: app_sm confirms valid only after WiFi+OTA start
+ * (or after 5 healthy UI ticks if no WiFi network is saved).
  */
 #include "esp_log.h"
 #include "bsp/esp-bsp.h"
@@ -12,6 +13,8 @@
 #include "core/app_sm.h"
 #include "services/dev_console.h"
 #include "services/ota_svc.h"
+#include "services/phase1_bench.h"
+#include "services/sd_svc.h"
 #include "services/storage.h"
 #include "services/time_svc.h"
 #include "services/weather_svc.h"
@@ -25,20 +28,20 @@ static const char *TAG = "main";
 
 void app_main(void)
 {
-    // 1. NVS + files: gallery (read-only) and user data. The app still runs without the files.
+    // 1. NVS (64 KB) + coredump check + LittleFS (/assets and /user)
     if (storage_init() != ESP_OK) {
         ESP_LOGW(TAG, "storage not fully available");
     }
-    weather_svc_init();     // loads the saved weather location from NVS
+    weather_svc_init();
 
-    // 2. RTC + time service (optional: the clock shows --:-- without it)
+    // 2. RTC + time service (optional: clock shows --:-- without it)
     pcf85063_handle_t rtc = NULL;
     if (pcf85063_new(bsp_i2c_get_handle(), PCF85063_I2C_ADDR, &rtc) != ESP_OK) {
         ESP_LOGW(TAG, "RTC not found, clock disabled");
     }
     time_svc_init(rtc);
 
-    // 3. Display + touch
+    // 3. Display + touch (locks ST7701 3-wire SPI commands once display is on)
     bsp_display_cfg_t disp_cfg = {
         .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
     };
@@ -49,10 +52,15 @@ void app_main(void)
     }
     bsp_display_backlight_on();
 
-    // 4. State machine first, so it is ready to receive the result of the UI init
+    // 4. MicroSD worker (only after ST7701 init finished and LCD SPI commands are locked)
+    if (sd_svc_start() != ESP_OK) {
+        ESP_LOGW(TAG, "MicroSD service failed to start");
+    }
+
+    // 5. State machine first, so it is ready to receive the result of UI init
     ESP_ERROR_CHECK(app_sm_start());
 
-    // 5. UI: theme, status bar, quick panel, home screen (shown when the state machine enters HOME)
+    // 6. UI: theme, status bar, quick panel, home screen
     bsp_display_lock(0);
     ui_common_init();
     statusbar_create();
@@ -65,15 +73,16 @@ void app_main(void)
         return;
     }
 
-    // 6. We got this far, so this firmware works: cancel the OTA rollback
-    ota_svc_mark_valid();
-
-    // Commands from the computer over the USB cable (screenshots, taps): see tools/board.py
-    if (dev_console_start() != ESP_OK) {
+    // 7. Dev console over USB-Serial-JTAG + Phase 1 test/benchmark commands
+    if (dev_console_start() == ESP_OK) {
+        ota_svc_register_console();
+        sd_svc_register_console();
+        phase1_bench_register_console();
+    } else {
         ESP_LOGW(TAG, "dev console not started");
     }
 
-    // 7. WiFi last: it reports WIFI_UP to the state machine, which then starts NTP and the OTA page
+    // 8. WiFi last: WIFI_UP triggers NTP, signed OTA server, and rollback confirmation
     if (wifi_svc_init() != ESP_OK) {
         ESP_LOGW(TAG, "WiFi init failed");
     }
