@@ -1,0 +1,292 @@
+/*
+ * Stream Deck JSON profile engine with MicroSD/LittleFS loading and built-in presets.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include "cJSON.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "lvgl.h"
+#include "services/bt_svc.h"
+#include "services/mqtt_svc.h"
+#include "services/sd_svc.h"
+#include "services/storage.h"
+#include "deck_profiles.h"
+
+static const char *TAG = "deck_prof";
+
+#define DECK_SD_FILE    SD_SVC_ROOT_DIR "/deck.json"
+#define DECK_USER_FILE  STORAGE_USER_PATH "/deck.json"
+#define DECK_MAX_JSON   (32 * 1024)
+
+static deck_profile_t profiles[DECK_MAX_PROFILES];
+static int profile_count;
+
+static const char *icon_from_name(const char *name)
+{
+    if (!name || !name[0]) {
+        return LV_SYMBOL_SETTINGS;
+    }
+    if (strcasecmp(name, "mute") == 0)       return LV_SYMBOL_MUTE;
+    if (strcasecmp(name, "vol") == 0)        return LV_SYMBOL_VOLUME_MAX;
+    if (strcasecmp(name, "play") == 0)       return LV_SYMBOL_PLAY;
+    if (strcasecmp(name, "pause") == 0)      return LV_SYMBOL_PAUSE;
+    if (strcasecmp(name, "next") == 0)       return LV_SYMBOL_RIGHT;
+    if (strcasecmp(name, "prev") == 0)       return LV_SYMBOL_LEFT;
+    if (strcasecmp(name, "shot") == 0)       return LV_SYMBOL_IMAGE;
+    if (strcasecmp(name, "lock") == 0)       return LV_SYMBOL_EYE_CLOSE;
+    if (strcasecmp(name, "lamp") == 0)       return LV_SYMBOL_EYE_OPEN;
+    if (strcasecmp(name, "fan") == 0)        return LV_SYMBOL_REFRESH;
+    if (strcasecmp(name, "power") == 0)      return LV_SYMBOL_BELL;
+    if (strcasecmp(name, "edit") == 0)       return LV_SYMBOL_EDIT;
+    if (strcasecmp(name, "file") == 0)       return LV_SYMBOL_FILE;
+    if (strcasecmp(name, "build") == 0)      return LV_SYMBOL_SETTINGS;
+    if (strcasecmp(name, "ok") == 0)         return LV_SYMBOL_OK;
+    if (strcasecmp(name, "down") == 0)       return LV_SYMBOL_DOWNLOAD;
+    return LV_SYMBOL_SETTINGS;
+}
+
+static void load_defaults(void)
+{
+    memset(profiles, 0, sizeof(profiles));
+    profile_count = 3;
+
+    // Profile 0: Work (matches Ridge concept: 3 BLE shortcuts + 3 stateful MQTT desk devices)
+    deck_profile_t *w = &profiles[0];
+    strlcpy(w->name, "Work", sizeof(w->name));
+    w->key_count = 6;
+    w->keys[0] = (deck_key_t) {
+        .label = "Mute mic", .sub = "Ctrl+Shift+M", .symbol = LV_SYMBOL_MUTE,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = BT_HID_KEY_M,
+    };
+    w->keys[1] = (deck_key_t) {
+        .label = "Screenshot", .sub = "Win+Shift+S", .symbol = LV_SYMBOL_IMAGE,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LGUI | BT_HID_MOD_LSHIFT, .keycode = BT_HID_KEY_S,
+    };
+    w->keys[2] = (deck_key_t) {
+        .label = "Lock PC", .sub = "Win+L", .symbol = LV_SYMBOL_EYE_CLOSE,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LGUI, .keycode = BT_HID_KEY_L,
+    };
+    w->keys[3] = (deck_key_t) {
+        .label = "Desk lamp", .sub = "Off", .symbol = LV_SYMBOL_EYE_OPEN,
+        .kind = DECK_KEY_MQTT,
+        .pub_topic = "anna/desk/lamp/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state",
+    };
+    w->keys[4] = (deck_key_t) {
+        .label = "Fan", .sub = "Off", .symbol = LV_SYMBOL_REFRESH,
+        .kind = DECK_KEY_MQTT,
+        .pub_topic = "anna/desk/fan/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state",
+    };
+    w->keys[5] = (deck_key_t) {
+        .label = "Soldering", .sub = "Off", .symbol = LV_SYMBOL_WARNING,
+        .kind = DECK_KEY_MQTT,
+        .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state",
+    };
+
+    // Profile 1: Media (BLE Consumer Control)
+    deck_profile_t *m = &profiles[1];
+    strlcpy(m->name, "Media", sizeof(m->name));
+    m->key_count = 6;
+    m->keys[0] = (deck_key_t) {
+        .label = "Play / Pause", .sub = "Media", .symbol = LV_SYMBOL_PLAY,
+        .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_PLAY,
+    };
+    m->keys[1] = (deck_key_t) {
+        .label = "Previous", .sub = "Track", .symbol = LV_SYMBOL_LEFT,
+        .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_PREV,
+    };
+    m->keys[2] = (deck_key_t) {
+        .label = "Next", .sub = "Track", .symbol = LV_SYMBOL_RIGHT,
+        .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_NEXT,
+    };
+    m->keys[3] = (deck_key_t) {
+        .label = "Vol down", .sub = "Volume", .symbol = LV_SYMBOL_DOWN,
+        .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN,
+    };
+    m->keys[4] = (deck_key_t) {
+        .label = "Vol up", .sub = "Volume", .symbol = LV_SYMBOL_UP,
+        .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_UP,
+    };
+    m->keys[5] = (deck_key_t) {
+        .label = "Mute audio", .sub = "System", .symbol = LV_SYMBOL_MUTE,
+        .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_MUTE,
+    };
+
+    // Profile 2: Dev (coding shortcuts)
+    deck_profile_t *d = &profiles[2];
+    strlcpy(d->name, "Dev", sizeof(d->name));
+    d->key_count = 6;
+    d->keys[0] = (deck_key_t) {
+        .label = "Build", .sub = "Ctrl+Shift+B", .symbol = LV_SYMBOL_SETTINGS,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = BT_HID_KEY_B,
+    };
+    d->keys[1] = (deck_key_t) {
+        .label = "Terminal", .sub = "Ctrl+`", .symbol = LV_SYMBOL_LIST,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LCTRL, .keycode = BT_HID_KEY_GRAVE,
+    };
+    d->keys[2] = (deck_key_t) {
+        .label = "Search", .sub = "Ctrl+Shift+F", .symbol = LV_SYMBOL_FILE,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = BT_HID_KEY_F,
+    };
+    d->keys[3] = (deck_key_t) {
+        .label = "Run / Debug", .sub = "F5", .symbol = LV_SYMBOL_PLAY,
+        .kind = DECK_KEY_BLE_KEY, .mod = 0, .keycode = BT_HID_KEY_F5,
+    };
+    d->keys[4] = (deck_key_t) {
+        .label = "Copy", .sub = "Ctrl+C", .symbol = LV_SYMBOL_EDIT,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LCTRL, .keycode = BT_HID_KEY_C,
+    };
+    d->keys[5] = (deck_key_t) {
+        .label = "Paste", .sub = "Ctrl+V", .symbol = LV_SYMBOL_DOWNLOAD,
+        .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LCTRL, .keycode = BT_HID_KEY_V,
+    };
+}
+
+static bool parse_json(const char *json_text)
+{
+    cJSON *root = cJSON_Parse(json_text);
+    if (!root) {
+        return false;
+    }
+    cJSON *arr = cJSON_GetObjectItem(root, "profiles");
+    if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) == 0) {
+        cJSON_Delete(root);
+        return false;
+    }
+    memset(profiles, 0, sizeof(profiles));
+    profile_count = 0;
+
+    cJSON *jp;
+    cJSON_ArrayForEach(jp, arr) {
+        if (profile_count >= DECK_MAX_PROFILES) {
+            break;
+        }
+        cJSON *jname = cJSON_GetObjectItem(jp, "name");
+        cJSON *jkeys = cJSON_GetObjectItem(jp, "keys");
+        if (!cJSON_IsString(jname) || !cJSON_IsArray(jkeys)) {
+            continue;
+        }
+        deck_profile_t *p = &profiles[profile_count];
+        strlcpy(p->name, jname->valuestring, sizeof(p->name));
+        p->key_count = 0;
+
+        cJSON *jk;
+        cJSON_ArrayForEach(jk, jkeys) {
+            if (p->key_count >= DECK_KEYS_PER_PAGE) {
+                break;
+            }
+            deck_key_t *k = &p->keys[p->key_count];
+            cJSON *jl = cJSON_GetObjectItem(jk, "label");
+            cJSON *js = cJSON_GetObjectItem(jk, "sub");
+            cJSON *ji = cJSON_GetObjectItem(jk, "icon");
+            cJSON *jkind = cJSON_GetObjectItem(jk, "kind");
+            strlcpy(k->label, cJSON_IsString(jl) ? jl->valuestring : "Key", sizeof(k->label));
+            strlcpy(k->sub, cJSON_IsString(js) ? js->valuestring : "", sizeof(k->sub));
+            k->symbol = icon_from_name(cJSON_IsString(ji) ? ji->valuestring : NULL);
+
+            const char *ks = cJSON_IsString(jkind) ? jkind->valuestring : "ble_key";
+            if (strcasecmp(ks, "mqtt") == 0) {
+                k->kind = DECK_KEY_MQTT;
+                cJSON *jpub = cJSON_GetObjectItem(jk, "pub");
+                cJSON *jpay = cJSON_GetObjectItem(jk, "payload");
+                cJSON *jst  = cJSON_GetObjectItem(jk, "state");
+                strlcpy(k->pub_topic, cJSON_IsString(jpub) ? jpub->valuestring : "", sizeof(k->pub_topic));
+                strlcpy(k->pub_payload, cJSON_IsString(jpay) ? jpay->valuestring : "TOGGLE", sizeof(k->pub_payload));
+                strlcpy(k->state_topic, cJSON_IsString(jst) ? jst->valuestring : "", sizeof(k->state_topic));
+                if (!k->sub[0]) {
+                    strlcpy(k->sub, "Off", sizeof(k->sub));
+                }
+            } else if (strcasecmp(ks, "ble_media") == 0) {
+                k->kind = DECK_KEY_BLE_MEDIA;
+                cJSON *jm = cJSON_GetObjectItem(jk, "media");
+                k->media = cJSON_IsNumber(jm) ? (uint16_t)jm->valueint : BT_HID_MEDIA_PLAY;
+            } else {
+                k->kind = DECK_KEY_BLE_KEY;
+                cJSON *jmod = cJSON_GetObjectItem(jk, "mod");
+                cJSON *jkey = cJSON_GetObjectItem(jk, "key");
+                k->mod = cJSON_IsNumber(jmod) ? (uint8_t)jmod->valueint : 0;
+                k->keycode = cJSON_IsNumber(jkey) ? (uint8_t)jkey->valueint : 0;
+            }
+            p->key_count++;
+        }
+        if (p->key_count > 0) {
+            profile_count++;
+        }
+    }
+    cJSON_Delete(root);
+    return profile_count > 0;
+}
+
+static bool try_load_file(const char *path, bool use_sd_lease)
+{
+    if (use_sd_lease && !sd_svc_io_begin()) {
+        return false;
+    }
+    FILE *f = fopen(path, "rb");
+    char *buf = NULL;
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len > 0 && len < DECK_MAX_JSON) {
+            buf = heap_caps_malloc((size_t)len + 1, MALLOC_CAP_SPIRAM);
+            if (buf) {
+                size_t got = fread(buf, 1, (size_t)len, f);
+                buf[got] = '\0';
+            }
+        }
+        fclose(f);
+    }
+    if (use_sd_lease) {
+        sd_svc_io_end();
+    }
+    bool ok = buf && parse_json(buf);
+    free(buf);
+    if (ok) {
+        ESP_LOGI(TAG, "loaded %d profile(s) from %s", profile_count, path);
+    }
+    return ok;
+}
+
+static void register_mqtt_topics(void)
+{
+    for (int i = 0; i < profile_count; i++) {
+        for (int k = 0; k < profiles[i].key_count; k++) {
+            const deck_key_t *dk = &profiles[i].keys[k];
+            if (dk->kind == DECK_KEY_MQTT && dk->state_topic[0]) {
+                mqtt_svc_watch_topic(dk->state_topic);
+            }
+        }
+    }
+}
+
+void deck_profiles_load(void)
+{
+    bool ok = false;
+    if (sd_svc_is_mounted()) {
+        ok = try_load_file(DECK_SD_FILE, true);
+    }
+    if (!ok) {
+        ok = try_load_file(DECK_USER_FILE, false);
+    }
+    if (!ok) {
+        load_defaults();
+        ESP_LOGI(TAG, "using %d built-in profiles", profile_count);
+    }
+    register_mqtt_topics();
+}
+
+int deck_profiles_count(void)
+{
+    return profile_count;
+}
+
+const deck_profile_t *deck_profiles_get(int index)
+{
+    if (index < 0 || index >= profile_count) {
+        return NULL;
+    }
+    return &profiles[index];
+}
