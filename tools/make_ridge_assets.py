@@ -192,6 +192,14 @@ def icons():
             p.rect(8 + col * 11.5, 13 + row * 12, 9, 9.5, 2.5, opa=opa)
     p.save("deck", "deck")
 
+    p = Pen()
+    p.rect(9, 15, 30, 24, 6, .35)
+    p.line([(16, 15), (16, 11), (32, 11), (32, 15)], w=2.8, opa=.85)
+    p.line([(24, 19), (24, 30)], w=3.2)
+    p.line([(18.5, 25.5), (24, 31), (29.5, 25.5)], w=3.2)
+    p.line([(16, 35), (32, 35)], w=2.6, opa=.9)
+    p.save("store", "store")
+
 
 if __name__ == "__main__":
     for prefix, look in (("dawn", DAWN), ("night", NIGHT)):

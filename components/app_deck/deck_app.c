@@ -640,6 +640,15 @@ static void deck_event(hub_event_id_t event, int arg)
         refresh_keys();
         refresh_pc_stats();
         break;
+    case HUB_EVT_STORE_CHANGED:
+        deck_profiles_load();
+        if (d.profile_idx >= deck_profiles_count()) {
+            d.profile_idx = 0;
+        }
+        if (!d.in_setup && d.root) {
+            show_deck();
+        }
+        break;
     default:
         break;
     }
