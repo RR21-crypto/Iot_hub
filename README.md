@@ -13,8 +13,8 @@ pixel-art farm life game with a village, shops, villagers and mini games running
 
 1. Press **Use this template** on GitHub (or clone it) and rename the project in the top-level
    `CMakeLists.txt`.
-2. Keep the services you need (`main/services/`), remove the sample apps you don't need from
-   `main/core/app_registry.c` and `main/CMakeLists.txt`.
+2. Switch the sample apps you don't need off in `idf.py menuconfig` (`CONFIG_ANNA_APP_*`), or delete
+   their `components/app_<name>/` folder. Nothing else has to change.
 3. Add your own apps (see [Adding an app](#adding-an-app)) and services (a task that does the slow
    work and posts an event to the state machine with `app_sm_post()`).
 
@@ -85,27 +85,47 @@ variable to change it).
 ## Project layout
 
 ```
-main/
-  main.c, main.h        boot sequence and app-wide settings (time zone, default weather city...)
-  core/                 app_sm: event-driven, table-based state machine; app_registry: list of apps
-  ui/                   theme, status bar, quick panel, home screen, toasts
-  apps/<name>/          one folder per app
-  services/             storage, time, WiFi, OTA, weather, Bluetooth (each runs on its own,
-                        reports to the state machine with app_sm_post())
-  i2c/, rtc/, assets/   I2C scanner, RTC helpers, generated weather icons
+main/                   main.c: boot sequence only
 components/
+  hub_core/             events, state machine (app_sm), app registry, app-wide settings (hub_config.h)
+  hub_services/         storage, SD card, time, WiFi, OTA + health check, weather, Bluetooth, and one
+                        shared network worker task
+  hub_ui/               theme, status bar, quick panel, home screen, weather icons
+  hub_dev/              USB dev console and test commands
+  app_<name>/           one self-contained component per app
   esp32_s3_touch_lcd_4/ Waveshare BSP 1.1.0 (V3.0 board), patched for ESP-IDF v6
   pcf85063/             RTC driver
 data/gallery/           your photos/GIFs (not in git, see the README there)
-tools/                  image conversion and icon generation scripts (Python + Pillow)
+tools/                  image conversion, icon, signing and board test scripts (Python)
 ```
+
+Dependencies only point one way: apps → `hub_ui` → `hub_services` → `hub_core`.
 
 ### Adding an app
 
-1. Create `main/apps/<name>/<name>_app.c/.h` defining a `const app_desc_t <name>_app`
-   (name, icon, `create`, and optionally `destroy`, `on_tick`, `on_event`).
-2. Add it to the `apps[]` table in `main/core/app_registry.c`.
-3. Add the `.c` file to `main/CMakeLists.txt`.
+Create one folder, `components/app_<name>/`, with three files. No existing file has to be edited.
+
+1. `Kconfig` with a `config ANNA_APP_<NAME>` switch.
+2. `CMakeLists.txt`: copy the one from `components/app_notes/` and change the names. It keeps
+   `WHOLE_ARCHIVE`, without which the linker drops the app.
+3. `<name>_app.c`:
+   ```c
+   #include "app_registry.h"
+
+   static void create(lv_obj_t *parent)
+   {
+       lv_obj_t *label = lv_label_create(parent);
+       lv_label_set_text(label, "Hello");
+       lv_obj_center(label);
+   }
+
+   static const app_desc_t hello_app = {
+       .name = "Hello", .icon = LV_SYMBOL_OK, .color = 0x00897B, .order = 5, .create = create,
+   };
+   HUB_REGISTER_APP(hello_app);
+   ```
+
+`destroy`, `on_tick` and `on_event` are optional; `.order` sets the position on the home screen.
 
 App callbacks run with the display lock held, so they can use LVGL directly. Long work (network,
 sensors) belongs in a service task that posts an event when it is done.
