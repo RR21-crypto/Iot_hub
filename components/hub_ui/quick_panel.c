@@ -857,7 +857,7 @@ void quick_panel_refresh(void)
                                                                                   : "Connecting...");
     bt_svc_status_t bt;
     bt_svc_get_status(&bt);
-    tile_set(BT, bt.enabled, bt.connected ? "Connected" : bt.enabled ? "Visible" : "Off");
+    tile_set(BT, bt.enabled, bt.hid_ready ? "HID ready" : bt.connected ? "Connected" : bt.enabled ? "Visible" : "Off");
     refresh_sd();
     tile_set(SCREEN_OFF, false, "Tap wake");
     bool sound = ui_sound_is_enabled();

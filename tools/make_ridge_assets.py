@@ -185,6 +185,13 @@ def icons():
     p.circle(17, 32, 5.6)
     p.save("settings", "settings")
 
+    p = Pen()
+    for row in range(2):
+        for col in range(3):
+            opa = 1.0 if (row == 0 and col == 1) or (row == 1 and col == 0) else 0.45
+            p.rect(8 + col * 11.5, 13 + row * 12, 9, 9.5, 2.5, opa=opa)
+    p.save("deck", "deck")
+
 
 if __name__ == "__main__":
     for prefix, look in (("dawn", DAWN), ("night", NIGHT)):

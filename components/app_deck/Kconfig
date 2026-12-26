@@ -1,0 +1,5 @@
+config ANNA_APP_DECK
+    bool "Enable Stream Deck app"
+    default y
+    help
+        Wireless Stream Deck (BLE HID shortcuts + MQTT IoT keys + live PC monitor).

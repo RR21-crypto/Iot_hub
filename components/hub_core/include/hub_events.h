@@ -21,6 +21,8 @@ typedef enum {
     HUB_EVT_BT_CHANGED,             // arg = 1 connected, 0 disconnected
     HUB_EVT_BT_MESSAGE,             // arg = 0 (read via bt_svc_get_message)
     HUB_EVT_SD_CHANGED,             // arg = sd_state_t
+    HUB_EVT_MQTT_CHANGED,           // arg = 1 connected, 0 disconnected
+    HUB_EVT_MQTT_MESSAGE,           // arg = 0 (read via mqtt_svc state / pc stats)
 } hub_event_id_t;
 
 typedef struct {

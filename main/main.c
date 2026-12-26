@@ -14,7 +14,9 @@
 #include "pcf85063.h"
 #include "hub_config.h"
 #include "hub_events.h"
+#include "services/bt_svc.h"
 #include "services/dev_console.h"
+#include "services/mqtt_svc.h"
 #include "services/net_worker.h"
 #include "services/ota_health.h"
 #include "services/ota_svc.h"
@@ -102,13 +104,16 @@ void app_main(void)
     if (dev_console_start() == ESP_OK) {
         ota_svc_register_console();
         sd_svc_register_console();
+        bt_svc_register_console();
+        mqtt_svc_register_console();
         phase1_bench_register_console();
     } else {
         ESP_LOGW(TAG, "dev console not started");
     }
 
-    // 8. WiFi + OTA HTTP server (server starts as soon as WiFi driver is up, without waiting for IP)
+    // 8. WiFi + MQTT + OTA HTTP server (server starts as soon as WiFi driver is up, without waiting for IP)
     if (wifi_svc_init() == ESP_OK) {
+        mqtt_svc_init();
         if (ota_svc_start() != ESP_OK) {
             ESP_LOGE(TAG, "OTA HTTP server failed to start");
         }
