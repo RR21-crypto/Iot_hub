@@ -43,6 +43,8 @@ static const char *const maps[PAGES][46] = {
                "?123", "©", "®", "¡", "¿", "«", "»", "¢", DEL, "\n", LAST_ROW("ABC") },
 };
 
+_Static_assert(sizeof(CAPS) == sizeof(SHIFT), "draw_key writes CAPS over SHIFT");
+
 static const char upper_letters[26][2] = {
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
     "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
@@ -318,7 +320,9 @@ static void touched(lv_event_t *e)
     }
 }
 
-// Custom draw: pressed highlight, enter accent color, and zero-rebuild uppercase letters
+// Custom draw: pressed highlight, enter accent color, and zero-rebuild uppercase letters.
+// label->text is a heap copy that LVGL frees after drawing (text_local): change the characters
+// in it, never the pointer.
 static void draw_key(lv_event_t *e)
 {
     lv_draw_task_t *task = lv_event_get_draw_task(e);
@@ -347,12 +351,12 @@ static void draw_key(lv_event_t *e)
         if (label) {
             label->color = lv_color_white();
             if (k->caps) {
-                label->text = CAPS;
+                memcpy((char *)label->text, CAPS, sizeof(CAPS));
             }
         }
     }
     if (label && k->page == LETTERS && k->upper && is_lower_letter(t)) {
-        label->text = upper_letters[t[0] - 'a'];
+        *(char *)label->text = upper_letters[t[0] - 'a'][0];
     }
 }
 

@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <time.h>
 #include "esp_check.h"
+#include "esp_timer.h"
 #include "bsp/esp-bsp.h"
 #include "app_sm.h"
 #include "services/bt_svc.h"
 #include "services/ota_health.h"
 #include "services/ota_svc.h"
+#include "services/sd_svc.h"
 #include "services/time_svc.h"
 #include "ui/gestures.h"
 #include "ui/island.h"
@@ -23,6 +25,8 @@
 #include "ui/hub_shell.h"
 
 static const char *TAG = "hub_shell";
+
+#define SD_BOOT_US  (15 * 1000 * 1000)      // the card is found within this time after power-on
 
 static void lock_display(void)
 {
@@ -71,6 +75,42 @@ static void switch_end(bool opened)
     }
 }
 
+// MicroSD changes go to the notification history
+static void watch_sd(void)
+{
+    static sd_state_t last = SD_STATE_NO_CARD;
+    sd_status_t st;
+    sd_svc_get_status(&st);
+    sd_state_t now = st.state == SD_STATE_BUSY ? SD_STATE_MOUNTED : st.state;
+    if (now == last) {
+        return;
+    }
+    sd_state_t before = last;
+    last = now;
+    const char *text = NULL;
+    switch (now) {
+    case SD_STATE_MOUNTED:
+        // The card that was there at power-on is no news
+        text = esp_timer_get_time() < SD_BOOT_US ? NULL : "MicroSD card is ready";
+        break;
+    case SD_STATE_EJECTED:
+        text = "MicroSD card can be removed";
+        break;
+    case SD_STATE_NO_CARD:
+        text = before == SD_STATE_MOUNTED ? "MicroSD card was removed without eject" : NULL;
+        break;
+    case SD_STATE_NEEDS_FAT32:
+        text = "MicroSD card needs the FAT32 format";
+        break;
+    default:
+        text = "MicroSD card cannot be read";
+        break;
+    }
+    if (text) {
+        notif_shade_push(LV_SYMBOL_SD_CARD, "Storage", text, true);
+    }
+}
+
 static void on_tick(void)
 {
     struct tm now;
@@ -78,8 +118,10 @@ static void on_tick(void)
     statusbar_set_time(has_time ? &now : NULL);
     if (has_time) {
         ui_look_auto_tick(now.tm_hour);
+        time_svc_remember(&now);
     }
     ui_screen_timeout_tick();
+    watch_sd();
     ota_health_tick(unlock_display, lock_display);
 }
 
@@ -95,7 +137,7 @@ static void show_ota_progress(int percent)
     }
     if (percent < 0) {
         island_hold(NULL, NULL);
-        island_message(LV_SYMBOL_WARNING, text);
+        notif_shade_push(LV_SYMBOL_WARNING, "Update", text, true);
     } else {
         island_hold(LV_SYMBOL_DOWNLOAD, text);
     }
@@ -111,6 +153,9 @@ static void on_hub_event(hub_event_id_t event, int arg)
     case HUB_EVT_WIFI_DOWN:
         statusbar_set_wifi(false);
         quick_panel_refresh();
+        break;
+    case HUB_EVT_WIFI_SCAN_DONE:
+        quick_panel_wifi_scanned();
         break;
     case HUB_EVT_OTA_PROGRESS:
         show_ota_progress(arg);

@@ -5,6 +5,7 @@
  */
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_idf_version.h"
@@ -41,7 +42,7 @@ static lv_obj_t *dialog;            // password dialog, NULL when closed
 static lv_obj_t *ta_password;
 
 static wifi_svc_ap_t aps[WIFI_SVC_MAX_APS];
-static int selected_ap;
+static char join_ssid[WIFI_SVC_SSID_LEN];    // the password dialog is for this one (a new scan changes aps[])
 
 static lv_obj_t *info_label_create(lv_obj_t *card)
 {
@@ -88,7 +89,7 @@ static void update_wifi(void)
     wifi_svc_get_status(&st);
     switch (st.state) {
     case WIFI_SVC_NOT_SET:
-        lv_label_set_text(lbl_wifi, "Not connected. Tap Scan.");
+        lv_label_set_text(lbl_wifi, "Not connected. Choose a network.");
         break;
     case WIFI_SVC_CONNECTING:
         lv_label_set_text_fmt(lbl_wifi, "Connecting to %s...", st.ssid);
@@ -140,7 +141,7 @@ static void dialog_close_async(void *unused)
 
 static void connect_clicked(lv_event_t *e)
 {
-    wifi_svc_connect(aps[selected_ap].ssid, lv_textarea_get_text(ta_password));
+    wifi_svc_connect(join_ssid, lv_textarea_get_text(ta_password));
     lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
     update_wifi();
     lv_async_call(dialog_close_async, NULL);    // don't delete the dialog inside its own event
@@ -166,7 +167,7 @@ static void password_dialog_open(void)
     lv_obj_remove_flag(dialog, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *title = lv_label_create(dialog);
-    lv_label_set_text_fmt(title, LV_SYMBOL_WIFI "  %s", aps[selected_ap].ssid);
+    lv_label_set_text_fmt(title, LV_SYMBOL_WIFI "  %s", join_ssid);
     lv_obj_set_style_text_color(title, lv_color_hex(UI_COLOR_ACCENT), 0);
 
     ta_password = lv_textarea_create(dialog);
@@ -187,11 +188,12 @@ static void password_dialog_open(void)
 
 static void ap_clicked(lv_event_t *e)
 {
-    selected_ap = (int)(intptr_t)lv_event_get_user_data(e);
-    if (aps[selected_ap].secure) {
+    const wifi_svc_ap_t *ap = &aps[(int)(intptr_t)lv_event_get_user_data(e)];
+    if (ap->secure) {
+        strlcpy(join_ssid, ap->ssid, sizeof(join_ssid));
         password_dialog_open();
     } else {
-        wifi_svc_connect(aps[selected_ap].ssid, "");
+        wifi_svc_connect(ap->ssid, "");
         lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
         update_wifi();
     }
@@ -262,6 +264,9 @@ static void wifi_page(void)
     lv_obj_set_flex_flow(list_aps, LV_FLEX_FLOW_COLUMN);
     lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
     update_wifi();
+    if (wifi_svc_is_enabled() && wifi_svc_scan_start() == ESP_OK) {     // no tap needed to see the list
+        lv_label_set_text(lv_obj_get_child(btn_scan, 0), "Scanning...");
+    }
 }
 
 /* ---------- display and sound ---------- */
@@ -596,7 +601,7 @@ static void settings_create(lv_obj_t *parent)
     const char *topic = ui_settings_take_page();
     if (topic) {
         page_t target = PAGE_MENU;
-        if (lv_strcmp(topic, "wifi") == 0) {
+        if (strncmp(topic, "wifi", 4) == 0) {
             target = PAGE_WIFI;
         } else if (lv_strcmp(topic, "display") == 0) {
             target = PAGE_DISPLAY;
@@ -611,6 +616,10 @@ static void settings_create(lv_obj_t *parent)
             page = target;
             ui_app_title_set(root, pages[page].name);
             pages[page].build();
+            if (strncmp(topic, "wifi:", 5) == 0) {      // chosen in the Control Center
+                strlcpy(join_ssid, topic + 5, sizeof(join_ssid));
+                password_dialog_open();
+            }
             return;
         }
     }

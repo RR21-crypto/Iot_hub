@@ -51,7 +51,7 @@ esp_err_t wifi_svc_connect(const char *ssid, const char *password);
 esp_err_t wifi_svc_forget(void);
 
 /**
- * @brief Turn the WiFi radio on or off (the saved network is kept)
+ * @brief Turn the WiFi radio on or off (the saved network is kept). The choice survives a restart.
  */
 esp_err_t wifi_svc_set_enabled(bool enabled);
 

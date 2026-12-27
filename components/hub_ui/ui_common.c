@@ -59,7 +59,7 @@ static bool night_mode;
 static ui_look_mode_t look_mode = UI_LOOK_DAY;
 static int last_hour = -1;
 static uint16_t screen_timeout_s = 0;
-static char pending_settings_page[16];
+static char pending_settings_page[48];
 static bool perf_shown;
 static lv_image_dsc_t *soft_wall;       // blurred wallpaper behind every app
 static bool soft_valid;                 // false while baking a new look: apps use solid UI_COLOR_BG
@@ -92,7 +92,7 @@ void ui_settings_request_page(const char *topic)
 
 const char *ui_settings_take_page(void)
 {
-    static char out[16];
+    static char out[sizeof(pending_settings_page)];
     if (!pending_settings_page[0]) {
         return NULL;
     }

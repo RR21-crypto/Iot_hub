@@ -2,7 +2,8 @@
  * Anna Hub for the Waveshare ESP32-S3-Touch-LCD-4 (V3.0).
  *
  * Boot: storage -> events + network worker -> RTC/time -> display (locks ST7701 SPI cmds) ->
- *       MicroSD worker -> shell (navigation + home screen) -> dev console -> WiFi + OTA server.
+ *       MicroSD worker -> shell (navigation + home screen) -> dev console -> WiFi + OTA server ->
+ *       Bluetooth if it was on.
  * Apps are not listed here: each components/app_<name> registers itself.
  * Rollback is NOT cancelled here: ota_health confirms the image only after 60 s of healthy UI
  * with WiFi driver + OTA server running (and IP, radio scan, no saved network, or WiFi off).
@@ -28,6 +29,7 @@
 #include "services/weather_svc.h"
 #include "services/wifi_svc.h"
 #include "ui/hub_shell.h"
+#include "ui/notif_shade.h"
 #include "ui/ui_common.h"
 
 static const char *TAG = "main";
@@ -39,10 +41,10 @@ static void rollback_if_pending(void)
     }
 }
 
-static void toast(const char *text)
+static void notify(const char *title, const char *text)
 {
     bsp_display_lock(0);
-    ui_toast_show(text);
+    notif_shade_push(LV_SYMBOL_WARNING, title, text, true);     // stays in the history
     bsp_display_unlock();
 }
 
@@ -97,9 +99,9 @@ void app_main(void)
         return;
     }
     if (storage_nvs_was_erased()) {
-        toast("Settings & WiFi were reset (NVS rebuilt)");
+        notify("Storage", "Settings & WiFi were reset (NVS rebuilt)");
     } else if (storage_user_corrupt()) {
-        toast("User storage unreadable (not formatted to protect notes)");
+        notify("Storage", "User storage unreadable (not formatted to protect notes)");
     }
 
     // 7. Dev console over USB-Serial-JTAG + Phase 1 test/benchmark commands
@@ -122,5 +124,10 @@ void app_main(void)
         }
     } else {
         ESP_LOGE(TAG, "WiFi init failed (pending firmware will roll back)");
+    }
+
+    // 9. Bluetooth last: it only starts when enough internal RAM is left
+    if (bt_svc_restore() != ESP_OK) {
+        notify("Bluetooth", "Bluetooth could not be turned on again");
     }
 }

@@ -13,6 +13,7 @@
 #include "app_registry.h"
 #include "ui/keyboard.h"
 #include "ui/motion.h"
+#include "ui/notif_shade.h"
 #include "ui/ui_common.h"
 #include "notes_store.h"
 
@@ -109,7 +110,7 @@ static void save_current(void)
     }
     if (notes_store_save(&n.id, text) != ESP_OK) {
         ESP_LOGE(TAG, "save failed");
-        ui_toast_show("The note could not be saved");
+        notif_shade_push(LV_SYMBOL_WARNING, "Notes", "The note could not be saved", true);
     }
 }
 

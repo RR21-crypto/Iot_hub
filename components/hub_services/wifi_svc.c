@@ -12,10 +12,13 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "hub_events.h"
+#include "nvs.h"
 #include "services/wifi_svc.h"
 
 static const char *TAG = "wifi_svc";
 
+#define NVS_NS                  "wifi_svc"
+#define NVS_KEY_OFF             "off"       // the user turned the radio off
 #define WIFI_RETRY_DELAY_US     (5 * 1000 * 1000)
 #define WIFI_SCAN_GRACE_US      (3 * 1000 * 1000)
 
@@ -28,6 +31,33 @@ static bool radio_on = true;              // false = turned off from the quick p
 static bool driver_started;
 static bool scan_completed;
 static bool ble_coex_active;
+
+static bool saved_off(void)
+{
+    nvs_handle_t nvs;
+    uint8_t off = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &nvs) == ESP_OK) {
+        nvs_get_u8(nvs, NVS_KEY_OFF, &off);
+        nvs_close(nvs);
+    }
+    return off != 0;
+}
+
+static void save_off(bool off)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, NVS_KEY_OFF, off);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "on/off not saved: %s", esp_err_to_name(err));
+    }
+}
 
 static esp_err_t apply_wifi_ps(void)
 {
@@ -196,6 +226,13 @@ esp_err_t wifi_svc_init(void)
     } else {
         ESP_LOGI(TAG, "no saved network, use Settings > WiFi");
     }
+    if (saved_off()) {
+        radio_on = false;
+        driver_started = true;
+        set_state(WIFI_SVC_OFF, NULL);
+        ESP_LOGI(TAG, "stays off, as before the restart");
+        return ESP_OK;
+    }
     driver_started = true;  // set before esp_wifi_start() so WIFI_EVENT_STA_START sees saved network
     err = esp_wifi_start();
     if (err != ESP_OK) {
@@ -244,6 +281,7 @@ esp_err_t wifi_svc_set_enabled(bool enabled)
         return ESP_OK;
     }
     radio_on = enabled;
+    save_off(!enabled);
     if (!enabled) {
         bool was_connected = status.state == WIFI_SVC_CONNECTED;
         esp_timer_stop(retry_timer);
@@ -314,7 +352,7 @@ esp_err_t wifi_svc_scan_start(void)
     return err;
 }
 
-int wifi_svc_scan_results(wifi_svc_ap_t *out, int max)
+static int read_scan(wifi_svc_ap_t *out, int max)
 {
     wifi_ap_record_t *records = heap_caps_malloc(WIFI_SVC_MAX_APS * sizeof(wifi_ap_record_t), MALLOC_CAP_SPIRAM);
     if (!records) {
@@ -349,6 +387,20 @@ int wifi_svc_scan_results(wifi_svc_ap_t *out, int max)
         esp_timer_start_once(retry_timer, 100 * 1000);
     }
     return count;
+}
+
+// The driver gives its list only once, but the Control Center and Settings may both ask for it
+static wifi_svc_ap_t last_scan[WIFI_SVC_MAX_APS];
+static int last_scan_count;
+
+int wifi_svc_scan_results(wifi_svc_ap_t *out, int max)
+{
+    if (scan_results_unread) {
+        last_scan_count = read_scan(last_scan, WIFI_SVC_MAX_APS);
+    }
+    int n = last_scan_count < max ? last_scan_count : max;
+    memcpy(out, last_scan, n * sizeof(*out));
+    return n;
 }
 
 void wifi_svc_get_status(wifi_svc_status_t *out)

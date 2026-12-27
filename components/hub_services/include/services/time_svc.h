@@ -25,6 +25,11 @@ esp_err_t time_svc_init(pcf85063_handle_t rtc);
 bool time_svc_now(struct tm *now);
 
 /**
+ * @brief Save the time once an hour, for the start after a power cut (the RTC has no battery)
+ */
+void time_svc_remember(const struct tm *now);
+
+/**
  * @brief Ask the internet for the time (call when WiFi is up); posts HUB_EVT_TIME_SYNCED when done
  */
 void time_svc_sync_start(void);
