@@ -36,6 +36,8 @@ static lv_obj_t *ta_search;
 static lv_obj_t *kb;
 static lv_obj_t *list_results;
 static weather_location_t results[WEATHER_MAX_RESULTS];
+static bool restore_panel;
+static char restore_query[48];
 
 static const lv_image_dsc_t *icon_src(int code)
 {
@@ -335,6 +337,14 @@ static void weather_create(lv_obj_t *parent)
     if (!weather_svc_get(&w) || age_min(&w) >= WEATHER_MAX_AGE_MIN) {
         refresh();
     }
+    if (restore_panel) {
+        restore_panel = false;
+        location_clicked(NULL);
+        if (restore_query[0] && ta_search) {
+            ui_textarea_set(ta_search, restore_query, 0);
+        }
+        restore_query[0] = '\0';
+    }
 }
 
 static void weather_destroy(void)
@@ -365,6 +375,14 @@ static void weather_event(hub_event_id_t event, int arg)
     case HUB_EVT_WIFI_UP:
         if (!weather_svc_get(&w)) {
             refresh();
+        }
+        break;
+    case HUB_EVT_THEME_CHANGED:
+        restore_panel = (panel != NULL);
+        if (panel && ta_search) {
+            lv_snprintf(restore_query, sizeof(restore_query), "%s", lv_textarea_get_text(ta_search));
+        } else {
+            restore_query[0] = '\0';
         }
         break;
     default:

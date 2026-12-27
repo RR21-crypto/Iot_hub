@@ -336,12 +336,16 @@ static void refresh(lv_timer_t *t)
     ui_digits_set_text(lbl_cd, buf);
 }
 
+static lv_obj_t *tabview;
+static int restore_tab = -1;
+
 static void watch_create(lv_obj_t *parent)
 {
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *tv = lv_tabview_create(parent);
+    tabview = tv;
     lv_obj_set_style_bg_opa(tv, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(lv_tabview_get_tab_bar(tv), LV_OPA_TRANSP, 0);
     lv_obj_set_size(tv, lv_pct(100), lv_pct(100));
@@ -376,6 +380,11 @@ static void watch_create(lv_obj_t *parent)
     stopwatch_tab_create(t_sw);
     timer_tab_create(t_cd);
 
+    if (restore_tab >= 0 && restore_tab < 3) {
+        lv_tabview_set_active(tv, (uint32_t)restore_tab, LV_ANIM_OFF);
+    }
+    restore_tab = -1;
+
     refresh_timer = lv_timer_create(refresh, WATCH_REFRESH_MS, NULL);
     static lv_timer_t *check_timer;
     if (!check_timer) {
@@ -388,30 +397,15 @@ static void watch_destroy(void)
 {
     lv_timer_delete(refresh_timer);
     refresh_timer = NULL;
+    tabview = NULL;
     list_laps = NULL;
 }
 
 static void watch_event(hub_event_id_t event, int arg)
 {
     (void)arg;
-    if (event == HUB_EVT_THEME_CHANGED && list_laps) {
-        uint32_t col = motion_scroller_bg_color();
-        lv_obj_t *sheet = lv_obj_get_parent(list_laps);
-        if (sheet) {
-            lv_obj_set_style_bg_color(sheet, lv_color_hex(col), 0);
-        }
-        lv_obj_set_style_bg_color(list_laps, lv_color_hex(col), 0);
-        for (uint32_t i = 0; i < lv_obj_get_child_count(list_laps); i++) {
-            lv_obj_t *row = lv_obj_get_child(list_laps, i);
-            ui_solid_card_style(row);
-            lv_obj_set_style_radius(row, 14, 0);
-            if (lv_obj_get_child_count(row) >= 1) {
-                lv_obj_set_style_text_color(lv_obj_get_child(row, 0), lv_color_hex(UI_COLOR_TEXT), 0);
-            }
-            if (lv_obj_get_child_count(row) >= 2) {
-                lv_obj_set_style_text_color(lv_obj_get_child(row, 1), lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-            }
-        }
+    if (event == HUB_EVT_THEME_CHANGED && tabview) {
+        restore_tab = (int)lv_tabview_get_tab_active(tabview);
     }
 }
 

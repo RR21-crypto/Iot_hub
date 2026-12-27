@@ -390,6 +390,9 @@ static void confirm_delete_clicked(lv_event_t *e)
     }
     ui_sound_beep(1);
     if (rc == 0) {
+        if (use_sd) {
+            sd_svc_refresh_space();
+        }
         ui_toast_show("File deleted");
         close_preview();
         schedule_rebuild();
@@ -1054,6 +1057,7 @@ static const app_desc_t files_app = {
     .icon_img = &app_icon,
     .color = 0x3D7A8A,
     .order = 70,
+    .handles_theme = true,
     .create = files_create,
     .destroy = files_destroy,
     .on_back = files_back,

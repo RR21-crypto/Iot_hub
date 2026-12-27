@@ -65,7 +65,11 @@ static struct {
     lv_obj_t *caption;
     uint8_t *img_data;      // PSRAM copy of the current JPG or GIF
     lv_image_dsc_t img_dsc;
+    const char *last_err;
 } g;
+
+static bool restore_view;
+static int restore_index;
 
 static bool has_ext(const char *name, const char *ext)
 {
@@ -142,25 +146,35 @@ static void free_picture(void)
 // Read a whole file into PSRAM (with size cap and SD lease when reading from MicroSD)
 static uint8_t *load_file(const char *path, bool use_sd_lease, size_t max_bytes, size_t *size)
 {
+    g.last_err = NULL;
     if (use_sd_lease && !sd_svc_io_begin()) {
+        g.last_err = "MicroSD card was removed";
         *size = 0;
         return NULL;
     }
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     long len = 0;
-    if (f) {
+    if (!f) {
+        g.last_err = use_sd_lease && !sd_svc_is_mounted() ? "MicroSD card was removed" : "File cannot be read";
+    } else {
         fseek(f, 0, SEEK_END);
         len = ftell(f);
         fseek(f, 0, SEEK_SET);
-        if (len > 0 && (size_t)len <= max_bytes) {
+        if (len <= 0) {
+            g.last_err = "File is empty or unreadable";
+        } else if ((size_t)len > max_bytes) {
+            g.last_err = "File is too large";
+            ESP_LOGW(TAG, "%s too large (%ld > %u bytes)", path, len, (unsigned)max_bytes);
+        } else {
             buf = heap_caps_malloc((size_t)len, MALLOC_CAP_SPIRAM);
-            if (buf && fread(buf, 1, (size_t)len, f) != (size_t)len) {
+            if (!buf) {
+                g.last_err = "Not enough memory";
+            } else if (fread(buf, 1, (size_t)len, f) != (size_t)len) {
                 free(buf);
                 buf = NULL;
+                g.last_err = "File cannot be read";
             }
-        } else if (len > (long)max_bytes) {
-            ESP_LOGW(TAG, "%s too large (%ld > %u bytes)", path, len, (unsigned)max_bytes);
         }
         fclose(f);
     }
@@ -304,6 +318,9 @@ static lv_obj_t *jpg_create(const char *name)
     free(pool);
     if (!ok || !px) {
         free(px);
+        if (!g.last_err) {
+            g.last_err = "Format not supported";
+        }
         ESP_LOGE(TAG, "cannot decode %s", path);
         return NULL;
     }
@@ -335,11 +352,37 @@ static void show(int index)
     const char *name = g.names[g.index];
 
     free_picture();
+    g.last_err = NULL;
     g.picture = has_ext(name, ".gif") ? gif_create(name) : jpg_create(name);
     if (g.picture) {
         lv_obj_remove_flag(g.picture, LV_OBJ_FLAG_CLICKABLE);  // let swipes reach the view
         lv_obj_center(g.picture);
         lv_obj_move_to_index(g.picture, 0);     // the caption stays on top
+    } else {
+        lv_obj_t *box = lv_obj_create(g.view);
+        lv_obj_remove_style_all(box);
+        lv_obj_set_size(box, UI_SCREEN_W - 64, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(box, 10, 0);
+        lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_center(box);
+        lv_obj_t *ic = lv_label_create(box);
+        lv_label_set_text(ic, LV_SYMBOL_WARNING);
+        lv_obj_set_style_text_font(ic, &ui_font_48, 0);
+        lv_obj_set_style_text_color(ic, lv_color_hex(0xD89B3C), 0);
+        lv_obj_t *t = lv_label_create(box);
+        lv_label_set_text(t, "This picture cannot be opened");
+        lv_obj_set_style_text_font(t, &ui_font_20, 0);
+        lv_obj_set_style_text_color(t, lv_color_white(), 0);
+        lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_t *r = lv_label_create(box);
+        lv_label_set_text(r, g.last_err ? g.last_err : "File cannot be read");
+        lv_obj_set_style_text_font(r, &ui_font_16, 0);
+        lv_obj_set_style_text_color(r, lv_color_hex(0xB4C7D0), 0);
+        lv_obj_set_style_text_align(r, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_move_to_index(box, 0);
+        g.picture = box;
     }
     lv_label_set_text_fmt(g.caption, "%d / %d   %s", g.index + 1, g.count, name);
 }
@@ -593,24 +636,32 @@ static void grid_fill(lv_obj_t *grid)
     g.thumbs = t;
 }
 
-static void gallery_create(lv_obj_t *parent)
+static void stop_thumbs(void)
 {
-    memset(&g, 0, sizeof(g));
-    g.root = parent;
-    lv_obj_set_style_pad_all(parent, 0, 0);
-    lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
-    lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    thumbs_t *t = g.thumbs;
+    g.thumbs = NULL;
+    if (t) {
+        t->cancel = true;       // the task frees it if it is still working
+        if (t->finished) {
+            thumbs_free(t);
+        }
+    }
+}
 
+static void build_grid(void)
+{
+    stop_thumbs();
+    lv_obj_clean(g.root);
     scan_files();
     if (g.count == 0) {
-        lv_obj_t *lbl = lv_label_create(parent);
+        lv_obj_t *lbl = lv_label_create(g.root);
         lv_label_set_text(lbl, "No photos yet.\nPut JPG or GIF files in\nanna/gallery on a FAT32 MicroSD card.");
         lv_obj_set_width(lbl, lv_pct(100));
         lv_obj_set_style_pad_top(lbl, 130, 0);
         lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
         return;
     }
-    lv_obj_t *grid = motion_scroller_create(parent);
+    lv_obj_t *grid = motion_scroller_create(g.root);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_pad_hor(grid, 15, 0);
     lv_obj_set_style_pad_bottom(grid, 24, 0);
@@ -619,17 +670,70 @@ static void gallery_create(lv_obj_t *parent)
     grid_fill(grid);
 }
 
+static void view_open_index(int index)
+{
+    g.view = lv_obj_create(lv_obj_get_screen(g.root));
+    lv_obj_remove_style_all(g.view);
+    lv_obj_set_size(g.view, UI_SCREEN_W, UI_SCREEN_H - UI_STATUSBAR_H);
+    lv_obj_set_pos(g.view, 0, UI_STATUSBAR_H);
+    lv_obj_set_style_bg_color(g.view, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(g.view, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(g.view, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(g.view, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(g.view, UI_FLAG_ALLOW_DRAG);
+    lv_obj_add_event_cb(g.view, view_swipe_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(g.view, view_swipe_event, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(g.view, view_swipe_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(g.view, view_swipe_event, LV_EVENT_PRESS_LOST, NULL);
+
+    g.caption = lv_label_create(g.view);
+    lv_obj_set_style_text_font(g.caption, &ui_font_14, 0);
+    lv_obj_set_style_text_color(g.caption, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(g.caption, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(g.caption, LV_OPA_60, 0);
+    lv_obj_set_style_pad_hor(g.caption, 12, 0);
+    lv_obj_set_style_pad_ver(g.caption, 5, 0);
+    lv_obj_set_style_radius(g.caption, 13, 0);
+    lv_obj_align(g.caption, LV_ALIGN_BOTTOM_MID, 0, -18);
+    show(index);
+}
+
+static void gallery_create(lv_obj_t *parent)
+{
+    memset(&g, 0, sizeof(g));
+    g.root = parent;
+    lv_obj_set_style_pad_all(parent, 0, 0);
+    lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    build_grid();
+    if (restore_view) {
+        restore_view = false;
+        if (g.count > 0) {
+            view_open_index(restore_index % g.count);
+        }
+    }
+}
+
 static void gallery_destroy(void)
 {
     free_picture();
     lv_obj_clean(g.root);       // before the pictures in it are freed
-    thumbs_t *t = g.thumbs;
-    g.thumbs = NULL;
-    if (t) {
-        t->cancel = true;       // the task frees it if it is still working
-        if (t->finished) {
-            thumbs_free(t);
+    stop_thumbs();
+}
+
+static void gallery_event(hub_event_id_t event, int arg)
+{
+    (void)arg;
+    if (event == HUB_EVT_SD_CHANGED && g.root) {
+        if (g.view && g.from_sd && !sd_svc_is_mounted()) {
+            free_picture();
+            lv_obj_delete(g.view);
+            g.view = NULL;
         }
+        build_grid();
+    } else if (event == HUB_EVT_THEME_CHANGED) {
+        restore_view = (g.view != NULL);
+        restore_index = g.index;
     }
 }
 
@@ -657,5 +761,6 @@ static const app_desc_t gallery_app = {
     .create = gallery_create,
     .destroy = gallery_destroy,
     .on_back = gallery_back,
+    .on_event = gallery_event,
 };
 HUB_REGISTER_APP(gallery_app);

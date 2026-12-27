@@ -514,6 +514,7 @@ static const app_desc_t store_app = {
     .icon_img = &app_icon,
     .color = 0x3585AD,
     .order = 60,
+    .handles_theme = true,
     .create = store_create,
     .destroy = store_destroy,
     .on_event = store_event,

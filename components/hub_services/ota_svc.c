@@ -680,7 +680,7 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
         return httpd_resp_sendstr(req, "SD write failed.");
     }
     ESP_LOGI(TAG, "uploaded %s (%d B) to MicroSD", dest, req->content_len);
-    hub_events_post(HUB_EVT_SD_CHANGED, SD_STATE_MOUNTED);
+    sd_svc_refresh_space();
     return httpd_resp_sendstr(req, "OK");
 }
 

@@ -91,6 +91,10 @@ static bool action_open_app(const app_msg_t *msg)
     lv_obj_t *content = NULL;
     active_screen = sm_hooks.create_app_screen(app->name, app->fullscreen, &content);
     if (!active_screen || !content) {
+        if (active_screen) {
+            lv_obj_delete(active_screen);
+            active_screen = NULL;
+        }
         return false;
     }
     active_app = app;
@@ -148,6 +152,32 @@ static bool action_tick(const app_msg_t *msg)
     return true;
 }
 
+static void reload_active_app(void)
+{
+    if (!active_app || !sm_hooks.create_app_screen) {
+        return;
+    }
+    const app_desc_t *app = active_app;
+    lv_obj_t *old_screen = active_screen;
+    if (app->destroy) {
+        app->destroy();
+    }
+    lv_obj_t *content = NULL;
+    lv_obj_t *new_screen = sm_hooks.create_app_screen(app->name, app->fullscreen, &content);
+    if (!new_screen || !content) {
+        if (new_screen) {
+            lv_obj_delete(new_screen);
+        }
+        return;
+    }
+    active_screen = new_screen;
+    app->create(content);
+    lv_screen_load(active_screen);
+    if (old_screen) {
+        lv_obj_delete(old_screen);
+    }
+}
+
 static bool action_hub_event(const app_msg_t *msg)
 {
     if (sm_hooks.on_hub_event) {
@@ -155,6 +185,10 @@ static bool action_hub_event(const app_msg_t *msg)
     }
     if (active_app && active_app->on_event) {
         active_app->on_event(msg->hub_evt, msg->arg);
+    }
+    if (msg->hub_evt == HUB_EVT_THEME_CHANGED && current_state == APP_STATE_APP
+            && active_app && !active_app->handles_theme) {
+        reload_active_app();
     }
     return true;
 }

@@ -38,6 +38,17 @@ static struct {
     size_t last_bytes;
 } n;
 
+// Preserved across a live theme reload (app_sm destroys and recreates Notes)
+static struct {
+    bool active;
+    bool kb_hidden;
+    uint32_t id;
+    uint32_t cursor;
+    uint32_t orig_crc;
+    size_t orig_len;
+    char *text;
+} theme_draft;
+
 static void show_editor(void *unused);
 
 static void open_clicked(lv_event_t *e)
@@ -283,7 +294,49 @@ static void notes_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(parent, 0, 0);
     lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    if (theme_draft.active) {
+        n.open_id = theme_draft.id;
+        show_editor(NULL);
+        if (theme_draft.text && n.textarea) {
+            n.loading = true;
+            ui_textarea_set(n.textarea, theme_draft.text, NOTES_MAX_LEN - 1);
+            lv_textarea_set_cursor_pos(n.textarea, theme_draft.cursor);
+            n.orig_len = theme_draft.orig_len;
+            n.orig_crc = theme_draft.orig_crc;
+            n.last_bytes = strlen(theme_draft.text);
+            n.loading = false;
+            update_counter();
+        }
+        if (theme_draft.kb_hidden && n.kb) {
+            lv_obj_add_flag(n.kb, LV_OBJ_FLAG_HIDDEN);
+        }
+        free(theme_draft.text);
+        memset(&theme_draft, 0, sizeof(theme_draft));
+        return;
+    }
     show_list();
+}
+
+static void notes_event(hub_event_id_t event, int arg)
+{
+    (void)arg;
+    if (event == HUB_EVT_THEME_CHANGED && n.editing && n.textarea) {
+        free(theme_draft.text);
+        const char *txt = lv_textarea_get_text(n.textarea);
+        size_t len = strlen(txt);
+        char *copy = heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM);
+        if (copy) {
+            memcpy(copy, txt, len + 1);
+            theme_draft.active = true;
+            theme_draft.id = n.id;
+            theme_draft.cursor = lv_textarea_get_cursor_pos(n.textarea);
+            theme_draft.kb_hidden = n.kb ? lv_obj_has_flag(n.kb, LV_OBJ_FLAG_HIDDEN) : false;
+            theme_draft.orig_len = n.orig_len;
+            theme_draft.orig_crc = n.orig_crc;
+            theme_draft.text = copy;
+            n.editing = false;      // avoid flash write during theme reload
+        }
+    }
 }
 
 static void notes_destroy(void)
@@ -319,5 +372,6 @@ static const app_desc_t notes_app = {
     .create = notes_create,
     .destroy = notes_destroy,
     .on_back = notes_back,
+    .on_event = notes_event,
 };
 HUB_REGISTER_APP(notes_app);

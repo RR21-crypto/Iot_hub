@@ -27,4 +27,9 @@ void quick_panel_refresh(void);
  */
 void quick_panel_wifi_scanned(void);
 
+/**
+ * @brief MicroSD state changed: clear pending mount state and refresh tiles/sheet
+ */
+void quick_panel_sd_changed(void);
+
 void quick_panel_apply_theme(void);

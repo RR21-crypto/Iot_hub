@@ -587,7 +587,7 @@ static void rebuild_display_async(void *unused)
         }
     } else if (page == PAGE_MENU) {
         show_menu();
-    } else if (page == PAGE_UPDATE || page == PAGE_STORAGE || page == PAGE_SYSTEM) {
+    } else if (page == PAGE_WIFI || page == PAGE_UPDATE || page == PAGE_STORAGE || page == PAGE_SYSTEM) {
         lv_obj_clean(root);
         pages[page].build();
     }
@@ -667,6 +667,11 @@ static void settings_event(hub_event_id_t event, int arg)
     case HUB_EVT_WIFI_DOWN:
         settings_tick();
         break;
+    case HUB_EVT_SD_CHANGED:
+        if (root && !dialog && (page == PAGE_STORAGE || page == PAGE_MENU)) {
+            lv_async_call(rebuild_display_async, NULL);
+        }
+        break;
     case HUB_EVT_THEME_CHANGED:
         if (root && !dialog) {
             lv_async_call(rebuild_display_async, NULL);
@@ -701,6 +706,7 @@ static const app_desc_t settings_app = {
     .order = 90,
     .dock = 4,
     .dock_only = true,
+    .handles_theme = true,
     .create = settings_create,
     .destroy = settings_destroy,
     .on_back = settings_back,

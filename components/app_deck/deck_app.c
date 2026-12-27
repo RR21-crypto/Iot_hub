@@ -1207,6 +1207,7 @@ static const app_desc_t deck_app = {
     .icon_img = &app_icon,
     .color = 0x1D3C48,
     .order = 5,
+    .handles_theme = true,
     .create = deck_create,
     .destroy = deck_destroy,
     .on_back = deck_back,

@@ -37,6 +37,7 @@ typedef enum {
     SD_REQ_MOUNT,
     SD_REQ_EJECT,
     SD_REQ_FINISH_REMOVAL,
+    SD_REQ_REFRESH_SPACE,
 } sd_req_kind_t;
 
 typedef struct {
@@ -172,6 +173,7 @@ static esp_err_t do_eject(void)
         cur_status.state = SD_STATE_BUSY;
         xSemaphoreGive(state_lock);
         ESP_LOGW(TAG, "eject timed out with %d active I/O lease(s); staying mounted", busy);
+        hub_events_post(HUB_EVT_SD_CHANGED, (int)SD_STATE_BUSY);
         return ESP_ERR_TIMEOUT;
     }
     sdmmc_card_t *old_card = card;
@@ -188,6 +190,7 @@ static esp_err_t do_eject(void)
 
     esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_SVC_MOUNT_POINT, old_card);
     ESP_LOGI(TAG, "ejected safely (%s)", esp_err_to_name(err));
+    hub_events_post(HUB_EVT_SD_CHANGED, (int)SD_STATE_EJECTED);
     return err;
 }
 
@@ -212,6 +215,7 @@ static void finish_surprise_removal(void)
 
     esp_err_t err = esp_vfs_fat_sdcard_unmount(SD_SVC_MOUNT_POINT, old_card);
     ESP_LOGW(TAG, "surprise removal unmount completed (%s)", esp_err_to_name(err));
+    hub_events_post(HUB_EVT_SD_CHANGED, (int)SD_STATE_NO_CARD);
 }
 
 static esp_err_t do_mount(void)
@@ -278,6 +282,7 @@ static esp_err_t do_mount(void)
         cur_status.freq_khz = 0;
         xSemaphoreGive(state_lock);
         ESP_LOGI(TAG, "SD mount result: %s (%s)", sd_state_name(st), esp_err_to_name(last_err));
+        hub_events_post(HUB_EVT_SD_CHANGED, (int)st);
         return last_err;
     }
 
@@ -302,7 +307,27 @@ static esp_err_t do_mount(void)
              cur_status.card_name, (unsigned long)mounted_freq,
              (unsigned long long)(free_b / (1024 * 1024)),
              (unsigned long long)(total_b / (1024 * 1024)));
+    hub_events_post(HUB_EVT_SD_CHANGED, (int)SD_STATE_MOUNTED);
     return ESP_OK;
+}
+
+static void do_refresh_space(void)
+{
+    if (!sd_svc_io_begin()) {
+        return;
+    }
+    uint64_t total_b = 0, free_b = 0;
+    read_space_unlocked(&total_b, &free_b);
+    sd_svc_io_end();
+
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    if (card && total_b > 0) {
+        cur_status.total_bytes = total_b;
+        cur_status.free_bytes = free_b;
+    }
+    sd_state_t st = cur_status.state;
+    xSemaphoreGive(state_lock);
+    hub_events_post(HUB_EVT_SD_CHANGED, (int)st);
 }
 
 static void sd_worker_task(void *arg)
@@ -319,6 +344,8 @@ static void sd_worker_task(void *arg)
                 res = do_eject();
             } else if (req.kind == SD_REQ_FINISH_REMOVAL) {
                 finish_surprise_removal();
+            } else if (req.kind == SD_REQ_REFRESH_SPACE) {
+                do_refresh_space();
             }
             if (req.result) {
                 *req.result = res;
@@ -474,6 +501,11 @@ bool sd_svc_is_mounted(void)
     sd_status_t st;
     sd_svc_get_status(&st);
     return st.state == SD_STATE_MOUNTED || st.state == SD_STATE_BUSY;
+}
+
+void sd_svc_refresh_space(void)
+{
+    enqueue_req(SD_REQ_REFRESH_SPACE, false);
 }
 
 /* ---------- Console commands & Phase 1 stress tests ---------- */
