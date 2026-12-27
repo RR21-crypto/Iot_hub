@@ -491,6 +491,119 @@ void ui_textarea_set(lv_obj_t *ta, const char *text, uint32_t max_len)
     }
 }
 
+static lv_obj_t *confirm_dlg;
+static ui_confirm_cb_t confirm_cb;
+static void *confirm_ud;
+
+void ui_confirm_close(void)
+{
+    if (confirm_dlg) {
+        lv_obj_delete_async(confirm_dlg);
+        confirm_dlg = NULL;
+    }
+    confirm_cb = NULL;
+    confirm_ud = NULL;
+}
+
+bool ui_confirm_is_open(void)
+{
+    return confirm_dlg != NULL;
+}
+
+static void confirm_cancel_cb(lv_event_t *e)
+{
+    if (lv_event_get_target_obj(e) == lv_event_get_current_target_obj(e)) {
+        ui_confirm_close();
+    }
+}
+
+static void confirm_ok_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_confirm_cb_t cb = confirm_cb;
+    void *ud = confirm_ud;
+    ui_confirm_close();
+    if (cb) {
+        cb(ud);
+    }
+}
+
+lv_obj_t *ui_confirm(const char *title, const char *text, const char *action,
+                     bool danger, ui_confirm_cb_t on_confirm, void *user_data)
+{
+    ui_confirm_close();
+    confirm_cb = on_confirm;
+    confirm_ud = user_data;
+
+    lv_obj_t *scrim = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(scrim);
+    lv_obj_set_size(scrim, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_set_style_bg_color(scrim, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(scrim, LV_OPA_50, 0);
+    lv_obj_add_event_cb(scrim, confirm_cancel_cb, LV_EVENT_CLICKED, NULL);
+    confirm_dlg = scrim;
+
+    lv_obj_t *card = lv_obj_create(scrim);
+    lv_obj_set_size(card, 356, LV_SIZE_CONTENT);
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, lv_color_hex(UI_COLOR_SURFACE), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 22, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(ui_palette()->glass_border), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_pad_all(card, 20, 0);
+    lv_obj_set_style_pad_row(card, 12, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *t = lv_label_create(card);
+    lv_label_set_text(t, title ? title : "Confirm");
+    lv_obj_set_style_text_font(t, &ui_font_20, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(UI_COLOR_TEXT), 0);
+
+    if (text && text[0]) {
+        lv_obj_t *m = lv_label_create(card);
+        lv_obj_set_width(m, lv_pct(100));
+        lv_label_set_long_mode(m, LV_LABEL_LONG_MODE_WRAP);
+        lv_label_set_text(m, text);
+        lv_obj_set_style_text_font(m, &ui_font_14, 0);
+        lv_obj_set_style_text_color(m, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    }
+
+    lv_obj_t *row = lv_obj_create(card);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 10, 0);
+
+    lv_obj_t *btn_ok = lv_button_create(row);
+    lv_obj_set_height(btn_ok, 44);
+    lv_obj_set_flex_grow(btn_ok, 1);
+    lv_obj_set_style_radius(btn_ok, 14, 0);
+    lv_obj_set_style_shadow_width(btn_ok, 0, 0);
+    lv_obj_set_style_bg_color(btn_ok, lv_color_hex(danger ? 0xB8463C : UI_COLOR_ACCENT), 0);
+    lv_obj_add_event_cb(btn_ok, confirm_ok_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l_ok = lv_label_create(btn_ok);
+    lv_label_set_text(l_ok, action ? action : "OK");
+    lv_obj_set_style_text_font(l_ok, &ui_font_16, 0);
+    lv_obj_set_style_text_color(l_ok, lv_color_white(), 0);
+    lv_obj_center(l_ok);
+
+    lv_obj_t *btn_no = lv_button_create(row);
+    lv_obj_set_height(btn_no, 44);
+    lv_obj_set_flex_grow(btn_no, 1);
+    lv_obj_set_style_radius(btn_no, 14, 0);
+    lv_obj_set_style_shadow_width(btn_no, 0, 0);
+    lv_obj_set_style_bg_color(btn_no, lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_obj_add_event_cb(btn_no, confirm_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l_no = lv_label_create(btn_no);
+    lv_label_set_text(l_no, "Cancel");
+    lv_obj_set_style_text_font(l_no, &ui_font_16, 0);
+    lv_obj_set_style_text_color(l_no, lv_color_hex(UI_COLOR_TEXT), 0);
+    lv_obj_center(l_no);
+    return scrim;
+}
+
 void ui_toast_show(const char *text)
 {
     island_message(LV_SYMBOL_BELL, text);

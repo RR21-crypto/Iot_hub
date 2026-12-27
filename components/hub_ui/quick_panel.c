@@ -338,6 +338,17 @@ static void sheet_scan_try(void)
     }
 }
 
+static char open_net_ssid[WIFI_SVC_SSID_LEN];
+
+static void confirm_join_open_net(void *unused)
+{
+    (void)unused;
+    if (open_net_ssid[0]) {
+        wifi_svc_connect(open_net_ssid, "");
+        sheet_update_wifi();
+    }
+}
+
 static void net_clicked(lv_event_t *e)
 {
     lv_obj_t *row = lv_event_get_target_obj(e);
@@ -347,8 +358,10 @@ static void net_clicked(lv_event_t *e)
         lv_snprintf(topic, sizeof(topic), "wifi:%s", ssid);
         open_settings_topic(topic);
     } else {
-        wifi_svc_connect(ssid, "");
-        sheet_update_wifi();
+        lv_strlcpy(open_net_ssid, ssid, sizeof(open_net_ssid));
+        char msg[96];
+        lv_snprintf(msg, sizeof(msg), "Join open network \"%s\" without a password?", open_net_ssid);
+        ui_confirm("Join open WiFi?", msg, "Join", false, confirm_join_open_net, NULL);
     }
 }
 
@@ -589,6 +602,7 @@ static void sheet_open(int tile_id)
                         : tile_id == SOUND ? "Sound"
                                            : "Appearance";
     const char *details_topic = tile_id == WIFI  ? "wifi"
+                              : tile_id == BT    ? "bt"
                               : tile_id == SD    ? "storage"
                               : tile_id == SOUND ? "display"
                               : tile_id == NIGHT ? "display"
@@ -1022,10 +1036,11 @@ void quick_panel_refresh(void)
     tile_set(WIFI, wifi.state != WIFI_SVC_OFF, wifi.state == WIFI_SVC_OFF         ? "Off"
                                                : wifi.state == WIFI_SVC_CONNECTED ? wifi.ssid
                                                : wifi.state == WIFI_SVC_NOT_SET   ? "Not set up"
+                                               : wifi.state == WIFI_SVC_FAILED    ? (wifi.fail_reason ? wifi.fail_reason : "Failed")
                                                                                   : "Connecting...");
     bt_svc_status_t bt;
     bt_svc_get_status(&bt);
-    tile_set(BT, bt.enabled, bt.hid_ready ? "HID ready" : bt.connected ? "Connected" : bt.enabled ? "Visible" : "Off");
+    tile_set(BT, bt.enabled, bt.connected ? "Connected" : bt.pairing ? "Pairing..." : bt.enabled ? "On" : "Off");
     refresh_sd();
     tile_set(SCREEN_OFF, false, "Tap wake");
     bool sound = ui_sound_is_enabled();

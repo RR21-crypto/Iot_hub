@@ -12,6 +12,7 @@
 #include "services/ota_svc.h"
 #include "services/sd_svc.h"
 #include "services/time_svc.h"
+#include "services/wifi_svc.h"
 #include "ui/gestures.h"
 #include "ui/island.h"
 #include "ui/launcher.h"
@@ -161,10 +162,15 @@ static void on_hub_event(hub_event_id_t event, int arg)
         statusbar_set_wifi(true);
         quick_panel_refresh();
         break;
-    case HUB_EVT_WIFI_DOWN:
+    case HUB_EVT_WIFI_DOWN: {
         statusbar_set_wifi(false);
         quick_panel_refresh();
+        char alert[128];
+        if (wifi_svc_take_alert(alert, sizeof(alert))) {
+            notif_shade_push(LV_SYMBOL_WIFI, "WiFi", alert, true);
+        }
         break;
+    }
     case HUB_EVT_WIFI_SCAN_DONE:
         quick_panel_wifi_scanned();
         break;
@@ -176,6 +182,11 @@ static void on_hub_event(hub_event_id_t event, int arg)
         bt_svc_get_status(&st);
         statusbar_set_bt(st.enabled, st.connected);
         quick_panel_refresh();
+        char alert[128];
+        if (bt_svc_take_alert(alert, sizeof(alert))) {
+            notif_shade_push(LV_SYMBOL_BLUETOOTH, "Bluetooth", alert, true);
+            ui_sound_beep(1);
+        }
         break;
     }
     case HUB_EVT_BT_MESSAGE: {

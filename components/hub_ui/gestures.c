@@ -120,6 +120,7 @@ static void back_swipe(int dist, int y)
 
 static void go_home(void)
 {
+    ui_confirm_close();
     recents_close();
     launcher_close_menu();
     launcher_edit_end();
@@ -134,7 +135,9 @@ static void poll(lv_timer_t *t)
         bool back = (edge == LEFT || edge == RIGHT) && back_ready;
         bool home = edge == BOTTOM && up_ready;
         finish();
-        if (back && quick_panel_is_open()) {
+        if (back && ui_confirm_is_open()) {
+            ui_confirm_close();
+        } else if (back && quick_panel_is_open()) {
             quick_panel_back();
         } else if (back && notif_shade_is_open()) {
             notif_shade_close();
@@ -311,7 +314,7 @@ static void pressed(lv_event_t *e)
     prev = start;
     bool panel = quick_panel_is_open() || notif_shade_is_open();
     bool can_back = app_sm_get_state() == APP_STATE_APP || recents_is_open()
-                 || notif_shade_is_open() || quick_panel_is_open()
+                 || notif_shade_is_open() || quick_panel_is_open() || ui_confirm_is_open()
                  || (app_sm_get_state() == APP_STATE_HOME && launcher_has_overlay());
     bool in_game = game_mode && app_sm_get_state() == APP_STATE_APP && !panel && !recents_is_open();
     bool narrow_bottom = (in_game || (kb_count > 0 && !panel && !recents_is_open()));

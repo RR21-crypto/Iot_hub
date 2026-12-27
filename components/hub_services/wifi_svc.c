@@ -19,12 +19,21 @@ static const char *TAG = "wifi_svc";
 
 #define NVS_NS                  "wifi_svc"
 #define NVS_KEY_OFF             "off"       // the user turned the radio off
-#define WIFI_RETRY_DELAY_US     (5 * 1000 * 1000)
+#define WIFI_RETRY_MIN_S        5
+#define WIFI_RETRY_MAX_S        60
+#define WIFI_TRY_TIMEOUT_US     (20LL * 1000000LL)
 #define WIFI_SCAN_GRACE_US      (3 * 1000 * 1000)
 
 static portMUX_TYPE status_lock = portMUX_INITIALIZER_UNLOCKED;
 static wifi_svc_status_t status;            // guarded by status_lock
+static char alert_msg[128];                 // guarded by status_lock
 static esp_timer_handle_t retry_timer;
+static esp_timer_handle_t try_timer;
+static int retry_backoff_s = WIFI_RETRY_MIN_S;
+static wifi_config_t prev_cfg;
+static bool has_prev_cfg;
+static wifi_config_t pending_cfg;
+static bool trying_new;
 static bool scanning;
 static bool scan_results_unread;
 static bool radio_on = true;              // false = turned off from the quick panel
@@ -115,6 +124,88 @@ static const char *reason_text(uint8_t reason)
     }
 }
 
+static void set_alert(const char *msg)
+{
+    portENTER_CRITICAL(&status_lock);
+    strlcpy(alert_msg, msg, sizeof(alert_msg));
+    portEXIT_CRITICAL(&status_lock);
+}
+
+static bool is_auth_reason(uint8_t reason)
+{
+    return reason == WIFI_REASON_AUTH_FAIL
+        || reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
+        || reason == WIFI_REASON_HANDSHAKE_TIMEOUT
+        || reason == WIFI_REASON_AUTH_EXPIRE;
+}
+
+static void copy_ssid_str(char *dst, size_t dst_sz, const uint8_t ssid[32])
+{
+    size_t n = strnlen((const char *)ssid, 32);
+    if (n >= dst_sz) {
+        n = dst_sz - 1;
+    }
+    memcpy(dst, ssid, n);
+    dst[n] = '\0';
+}
+
+static void rollback_new_network(bool wrong_pw, const char *reason)
+{
+    if (!trying_new) {
+        return;
+    }
+    trying_new = false;
+    if (try_timer) {
+        esp_timer_stop(try_timer);
+    }
+    char tried[WIFI_SVC_SSID_LEN];
+    copy_ssid_str(tried, sizeof(tried), pending_cfg.sta.ssid);
+
+    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+    if (has_prev_cfg) {
+        char prev_ssid[WIFI_SVC_SSID_LEN];
+        copy_ssid_str(prev_ssid, sizeof(prev_ssid), prev_cfg.sta.ssid);
+        esp_wifi_disconnect();
+        esp_wifi_set_config(WIFI_IF_STA, &prev_cfg);
+        has_prev_cfg = false;
+
+        char msg[128];
+        if (wrong_pw) {
+            snprintf(msg, sizeof(msg), "Wrong password for %s. Connected to %s again.", tried, prev_ssid);
+        } else {
+            snprintf(msg, sizeof(msg), "Could not join %s. Reconnecting to %s.", tried, prev_ssid);
+        }
+        set_alert(msg);
+        ESP_LOGW(TAG, "%s", msg);
+
+        portENTER_CRITICAL(&status_lock);
+        strlcpy(status.ssid, prev_ssid, sizeof(status.ssid));
+        portEXIT_CRITICAL(&status_lock);
+        retry_backoff_s = WIFI_RETRY_MIN_S;
+        set_state(WIFI_SVC_CONNECTING, NULL);
+        if (radio_on) {
+            esp_wifi_connect();
+        }
+    } else {
+        wifi_config_t empty = { 0 };
+        esp_wifi_set_config(WIFI_IF_STA, &empty);
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Could not join %s: %s", tried, reason ? reason : "Failed");
+        set_alert(msg);
+        portENTER_CRITICAL(&status_lock);
+        status.ssid[0] = '\0';
+        portEXIT_CRITICAL(&status_lock);
+        set_state(WIFI_SVC_FAILED, reason ? reason : "Failed");
+    }
+    hub_events_post(HUB_EVT_WIFI_DOWN, 0);
+}
+
+static void try_timeout_cb(void *arg)
+{
+    (void)arg;
+    rollback_new_network(false, "Timed out");
+}
+
 static void retry_cb(void *arg)
 {
     if (scan_results_unread && !scanning) {
@@ -122,7 +213,7 @@ static void retry_cb(void *arg)
         esp_wifi_clear_ap_list();
     }
     // The disconnect done by wifi_svc_connect() also arms this timer: don't reconnect if already up
-    if (radio_on && has_saved_network() && !scanning && status.state != WIFI_SVC_CONNECTED) {
+    if (radio_on && has_saved_network() && !scanning && !trying_new && status.state != WIFI_SVC_CONNECTED) {
         set_state(WIFI_SVC_CONNECTING, NULL);
         esp_wifi_connect();
     }
@@ -140,10 +231,22 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGW(TAG, "disconnected, reason %d", ev->reason);
         if (!radio_on) {
             set_state(WIFI_SVC_OFF, NULL);
+        } else if (trying_new) {
+            if (is_auth_reason(ev->reason) || ev->reason == WIFI_REASON_NO_AP_FOUND) {
+                rollback_new_network(is_auth_reason(ev->reason), reason_text(ev->reason));
+                break;
+            }
+            // Transient disconnect while switching networks (e.g. from previous AP): keep trying until try_timer
         } else if (has_saved_network()) {
             set_state(WIFI_SVC_FAILED, reason_text(ev->reason));
             esp_timer_stop(retry_timer);
-            esp_timer_start_once(retry_timer, WIFI_RETRY_DELAY_US);
+            esp_timer_start_once(retry_timer, (uint64_t)retry_backoff_s * 1000000ULL);
+            if (retry_backoff_s < WIFI_RETRY_MAX_S) {
+                retry_backoff_s *= 2;
+                if (retry_backoff_s > WIFI_RETRY_MAX_S) {
+                    retry_backoff_s = WIFI_RETRY_MAX_S;
+                }
+            }
         } else {
             set_state(WIFI_SVC_NOT_SET, NULL);
         }
@@ -183,12 +286,24 @@ static void ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     wifi_ap_record_t ap;
     bool have_ap = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
 
+    retry_backoff_s = WIFI_RETRY_MIN_S;
+    if (trying_new) {
+        trying_new = false;
+        if (try_timer) {
+            esp_timer_stop(try_timer);
+        }
+        // New credentials proven: persist to NVS now
+        esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+        esp_wifi_set_config(WIFI_IF_STA, &pending_cfg);
+        has_prev_cfg = false;
+    }
+
     portENTER_CRITICAL(&status_lock);
     status.state = WIFI_SVC_CONNECTED;
     status.fail_reason = NULL;
     snprintf(status.ip, sizeof(status.ip), IPSTR, IP2STR(&ev->ip_info.ip));
     if (have_ap) {
-        strlcpy(status.ssid, (const char *)ap.ssid, sizeof(status.ssid));
+        copy_ssid_str(status.ssid, sizeof(status.ssid), ap.ssid);
         status.rssi = ap.rssi;
         snprintf(status.bssid, sizeof(status.bssid), MACSTR, MAC2STR(ap.bssid));
     }
@@ -216,12 +331,14 @@ esp_err_t wifi_svc_init(void)
 
     const esp_timer_create_args_t timer_args = { .callback = retry_cb, .name = "wifi_retry" };
     ESP_RETURN_ON_ERROR(esp_timer_create(&timer_args, &retry_timer), TAG, "timer create failed");
+    const esp_timer_create_args_t try_args = { .callback = try_timeout_cb, .name = "wifi_try" };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&try_args, &try_timer), TAG, "try timer create failed");
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "set mode failed");
 
     wifi_config_t cfg;
     if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0]) {
-        strlcpy(status.ssid, (const char *)cfg.sta.ssid, sizeof(status.ssid));
+        copy_ssid_str(status.ssid, sizeof(status.ssid), cfg.sta.ssid);
         ESP_LOGI(TAG, "saved network: %s", status.ssid);
     } else {
         ESP_LOGI(TAG, "no saved network, use Settings > WiFi");
@@ -245,20 +362,53 @@ esp_err_t wifi_svc_init(void)
 
 esp_err_t wifi_svc_connect(const char *ssid, const char *password)
 {
+    if (!ssid || !ssid[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
     wifi_config_t cfg = { 0 };
-    strlcpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid));
-    strlcpy((char *)cfg.sta.password, password, sizeof(cfg.sta.password));
-    cfg.sta.threshold.authmode = password[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    size_t slen = strnlen(ssid, sizeof(cfg.sta.ssid));
+    size_t plen = password ? strnlen(password, sizeof(cfg.sta.password)) : 0;
+    memcpy(cfg.sta.ssid, ssid, slen);
+    if (plen > 0) {
+        memcpy(cfg.sta.password, password, plen);
+    }
+    cfg.sta.threshold.authmode = plen > 0 ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
 
     esp_timer_stop(retry_timer);
+    if (try_timer) {
+        esp_timer_stop(try_timer);
+    }
+
+    // Preserve the previously proven config in RAM until the new network gets an IP
+    if (!trying_new) {
+        wifi_config_t cur = { 0 };
+        if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0]) {
+            prev_cfg = cur;
+            has_prev_cfg = true;
+        } else {
+            has_prev_cfg = false;
+        }
+    }
+    pending_cfg = cfg;
+    trying_new = true;
+    retry_backoff_s = WIFI_RETRY_MIN_S;
+
     esp_wifi_disconnect();
-    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &cfg), TAG, "set config failed");   // saved in NVS
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &pending_cfg);
+    if (err != ESP_OK) {
+        rollback_new_network(false, "Config error");
+        return err;
+    }
 
     portENTER_CRITICAL(&status_lock);
-    strlcpy(status.ssid, ssid, sizeof(status.ssid));
+    copy_ssid_str(status.ssid, sizeof(status.ssid), pending_cfg.sta.ssid);
     portEXIT_CRITICAL(&status_lock);
     set_state(WIFI_SVC_CONNECTING, NULL);
-    ESP_LOGI(TAG, "connecting to %s", ssid);
+    if (try_timer) {
+        esp_timer_start_once(try_timer, WIFI_TRY_TIMEOUT_US);
+    }
+    ESP_LOGI(TAG, "trying network %s (20 s timeout)", status.ssid);
     return esp_wifi_connect();
 }
 
@@ -266,6 +416,12 @@ esp_err_t wifi_svc_forget(void)
 {
     wifi_config_t cfg = { 0 };
     esp_timer_stop(retry_timer);
+    if (try_timer) {
+        esp_timer_stop(try_timer);
+    }
+    trying_new = false;
+    has_prev_cfg = false;
+    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &cfg), TAG, "set config failed");
     esp_wifi_disconnect();
     portENTER_CRITICAL(&status_lock);
@@ -285,6 +441,17 @@ esp_err_t wifi_svc_set_enabled(bool enabled)
     if (!enabled) {
         bool was_connected = status.state == WIFI_SVC_CONNECTED;
         esp_timer_stop(retry_timer);
+        if (try_timer) {
+            esp_timer_stop(try_timer);
+        }
+        if (trying_new) {
+            trying_new = false;
+            esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+            if (has_prev_cfg) {
+                esp_wifi_set_config(WIFI_IF_STA, &prev_cfg);
+                has_prev_cfg = false;
+            }
+        }
         scanning = false;
         if (scan_results_unread) {
             scan_results_unread = false;
@@ -299,6 +466,7 @@ esp_err_t wifi_svc_set_enabled(bool enabled)
         return ESP_OK;
     }
     set_state(WIFI_SVC_NOT_SET, NULL);
+    retry_backoff_s = WIFI_RETRY_MIN_S;
     ESP_LOGI(TAG, "on");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start failed");    // STA_START reconnects
     return apply_wifi_ps();
@@ -346,8 +514,8 @@ esp_err_t wifi_svc_scan_start(void)
     esp_err_t err = esp_wifi_scan_start(NULL, false);
     if (err == ESP_OK) {
         scanning = true;
-    } else if (radio_on && has_saved_network() && status.state != WIFI_SVC_CONNECTED) {
-        esp_timer_start_once(retry_timer, WIFI_RETRY_DELAY_US);
+    } else if (radio_on && has_saved_network() && !trying_new && status.state != WIFI_SVC_CONNECTED) {
+        esp_timer_start_once(retry_timer, (uint64_t)retry_backoff_s * 1000000ULL);
     }
     return err;
 }
@@ -414,4 +582,17 @@ void wifi_svc_get_status(wifi_svc_status_t *out)
             out->rssi = ap.rssi;
         }
     }
+}
+
+bool wifi_svc_take_alert(char *buf, size_t len)
+{
+    bool have = false;
+    portENTER_CRITICAL(&status_lock);
+    if (alert_msg[0]) {
+        strlcpy(buf, alert_msg, len);
+        alert_msg[0] = '\0';
+        have = true;
+    }
+    portEXIT_CRITICAL(&status_lock);
+    return have;
 }

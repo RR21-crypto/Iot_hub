@@ -178,3 +178,15 @@ lv_obj_t *ui_solid_card_create(lv_obj_t *parent, const char *title);
  * @brief Set text and max length safely without O(N^2) per-character relayout
  */
 void ui_textarea_set(lv_obj_t *ta, const char *text, uint32_t max_len);
+
+typedef void (*ui_confirm_cb_t)(void *user_data);
+
+/**
+ * @brief Modal confirmation dialog over the screen. Action button is red when `danger` is true.
+ */
+lv_obj_t *ui_confirm(const char *title, const char *text, const char *action,
+                     bool danger, ui_confirm_cb_t on_confirm, void *user_data);
+
+void ui_confirm_close(void);
+
+bool ui_confirm_is_open(void);

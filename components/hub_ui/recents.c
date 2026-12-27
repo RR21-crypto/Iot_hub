@@ -126,8 +126,8 @@ void recents_capture(void)
     if (!app || page) {
         return;
     }
-    // Never snapshot an overlay (Control Center, Notification Shade, or open Island) over the app
-    if (quick_panel_is_open() || notif_shade_is_open() || island_is_open()) {
+    // Never snapshot an overlay (Control Center, Notification Shade, open Island, or confirm dialog)
+    if (quick_panel_is_open() || notif_shade_is_open() || island_is_open() || ui_confirm_is_open()) {
         for (int i = 0; i < MAX_CARDS; i++) {
             if (cards[i].app == app) {
                 if (i > 0) {
