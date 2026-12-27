@@ -6,6 +6,7 @@
 #include <string.h>
 #include "src/misc/lv_text_private.h"
 #include "src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
+#include "ui/gestures.h"
 #include "ui/keyboard.h"
 #include "ui/ui_common.h"
 
@@ -25,6 +26,9 @@ typedef struct {
     bool caps;                  // caps lock active
     lv_obj_t *preview;          // the letter above the finger (child of kb parent, not layer_top)
     int key;                    // under the finger, -1 = none
+    bool pending;               // edge or Enter key: wait for release before acting
+    uint32_t gseq;              // gestures_seq() at press time
+    lv_point_t press;           // initial touch-down point
     lv_point_t last;
     const char *map[48];        // copy of the page with the right enter sign
 } keyboard_t;
@@ -94,6 +98,8 @@ static void show_page(lv_obj_t *kb, keyboard_t *k, int page)
     k->map[n] = "";
     lv_buttonmatrix_set_map(kb, k->map);
     lv_buttonmatrix_set_ctrl_map(kb, ctrl);
+    k->key = -1;
+    k->pending = false;
 }
 
 // Redraw only the top 3 letter rows when shift/caps changes (avoids 165 ms full map rebuild)
@@ -118,7 +124,7 @@ static void edit(lv_obj_t *ta, const char *text)
 {
     lv_obj_t *label = lv_textarea_get_label(ta);
     const char *old = lv_label_get_text(label);
-    if (old[0] == '\0' || (!text && old[1] == '\0')) {      // the placeholder comes or goes
+    if (old[0] == '\0' || (!text && lv_text_get_encoded_length(old) == 1)) {    // the placeholder comes or goes
         if (text) {
             lv_textarea_add_text(ta, text);
         } else {
@@ -150,10 +156,19 @@ static void edit(lv_obj_t *ta, const char *text)
     }
     lv_point_t p2 = cursor_point(label, lv_textarea_get_cursor_pos(ta));
     int line = lv_font_get_line_height(lv_obj_get_style_text_font(label, 0));
+    int line_sp = lv_obj_get_style_text_line_space(label, 0);
+    int right_edge = lv_area_get_width(&after) - 12;
+    bool near_right = (p1.x >= right_edge) || (p2.x >= right_edge);
     lv_area_t a = after;
     a.y1 = after.y1 + LV_MIN(p1.y, p2.y) - 6;          // the cursor is taller than the line
     a.y2 = at_end ? after.y1 + LV_MAX(p1.y, p2.y) + line + 4 : LV_MAX(before.y2, after.y2) + 4;
-    if (at_end && p1.y == p2.y) {
+    if (near_right || before.y2 > after.y2) {
+        // When a line is full, LVGL wraps the cursor onto the next line at after.x1
+        a.y2 = LV_MAX(a.y2, after.y1 + LV_MAX(p1.y, p2.y) + 2 * line + line_sp + 6);
+        a.y2 = LV_MAX(a.y2, before.y2 + line + 4);
+        a.x1 = after.x1 - 4;
+        a.x2 = after.x2 + 12;
+    } else if (at_end && p1.y == p2.y) {
         // Only the newly added or deleted character + cursor changed on this line
         a.x1 = LV_MAX(after.x1 - 4, after.x1 + LV_MIN(p1.x, p2.x) - 14);
         a.x2 = LV_MIN(after.x2 + 12, after.x1 + LV_MAX(p1.x, p2.x) + 18);
@@ -219,9 +234,9 @@ static void set_key(lv_obj_t *kb, keyboard_t *k, int key)
     }
 }
 
-static void preview_show(lv_obj_t *kb, keyboard_t *k, const char *t)
+static void preview_show(lv_obj_t *kb, keyboard_t *k, int key, const char *t)
 {
-    const lv_area_t *a = &((const lv_buttonmatrix_t *)kb)->button_areas[k->key];
+    const lv_area_t *a = &((const lv_buttonmatrix_t *)kb)->button_areas[key];
     lv_obj_t *par = lv_obj_get_parent(kb);
     int pad_l = lv_obj_get_style_pad_left(par, 0);
     int pad_t = lv_obj_get_style_pad_top(par, 0);
@@ -233,9 +248,15 @@ static void preview_show(lv_obj_t *kb, keyboard_t *k, const char *t)
     lv_obj_move_foreground(k->preview);
 }
 
-static void key_down(lv_obj_t *kb, keyboard_t *k)
+static bool is_enter_key(lv_obj_t *kb, const keyboard_t *k, int key)
 {
-    const char *t = k->key < 0 ? NULL : lv_buttonmatrix_get_button_text(kb, k->key);
+    const char *t = key < 0 ? NULL : lv_buttonmatrix_get_button_text(kb, key);
+    return t && strcmp(t, k->enter) == 0;
+}
+
+static void key_down(lv_obj_t *kb, keyboard_t *k, int key, bool show_preview)
+{
+    const char *t = key < 0 ? NULL : lv_buttonmatrix_get_button_text(kb, key);
     if (!t) {
         return;
     }
@@ -269,8 +290,8 @@ static void key_down(lv_obj_t *kb, keyboard_t *k)
             out = upper_letters[t[0] - 'a'];
         }
         bool space = strcmp(out, SPACE) == 0;
-        if (!space) {
-            preview_show(kb, k, out);
+        if (show_preview && !space) {
+            preview_show(kb, k, key, out);
         }
         edit(k->textarea, out);
         if (k->page == LETTERS && k->upper && !k->caps && !space) {
@@ -286,21 +307,44 @@ static void touched(lv_event_t *e)
     keyboard_t *k = lv_event_get_user_data(e);
     lv_point_t p;
     switch (lv_event_get_code(e)) {
-    case LV_EVENT_PRESSED:
+    case LV_EVENT_PRESSED: {
         lv_indev_get_point(lv_indev_active(), &p);
+        k->press = p;
         k->last = p;
-        set_key(kb, k, key_at(kb, &p));
-        key_down(kb, k);
+        int key = key_at(kb, &p);
+        set_key(kb, k, key);
+        if (gestures_in_edge(&p) || is_enter_key(kb, k, key)) {
+            k->pending = true;
+            k->gseq = gestures_seq();
+        } else {
+            k->pending = false;
+            key_down(kb, k, key, true);
+        }
         break;
+    }
     case LV_EVENT_PRESSING:
-        // Fast typing: the next finger is down before the first one is up
         lv_indev_get_point(lv_indev_active(), &p);
+        if (k->pending) {
+            if (LV_ABS(p.x - k->press.x) > 24 || LV_ABS(p.y - k->press.y) > 24) {
+                k->pending = false;
+                set_key(kb, k, -1);
+            }
+            k->last = p;
+            break;
+        }
+        // Fast typing: the next finger is down before the first one is up
         if (LV_ABS(p.x - k->last.x) > JUMP || LV_ABS(p.y - k->last.y) > JUMP) {
             int key = key_at(kb, &p);
             if (key != k->key) {
                 set_key(kb, k, key);
                 k->last = p;
-                key_down(kb, k);
+                if (is_enter_key(kb, k, key)) {
+                    k->pending = true;
+                    k->gseq = gestures_seq();
+                    k->press = p;
+                } else {
+                    key_down(kb, k, key, true);
+                }
                 break;
             }
         }
@@ -309,11 +353,34 @@ static void touched(lv_event_t *e)
     case LV_EVENT_LONG_PRESSED_REPEAT: {
         const char *t = k->key < 0 ? NULL : lv_buttonmatrix_get_button_text(kb, k->key);
         if (t && strcmp(t, DEL) == 0) {
+            if (k->pending) {
+                lv_indev_get_point(lv_indev_active(), &p);
+                if (k->gseq != gestures_seq() || LV_ABS(p.x - k->press.x) > 16 || LV_ABS(p.y - k->press.y) > 16) {
+                    break;
+                }
+                k->pending = false;
+            }
             edit(k->textarea, NULL);
         }
         break;
     }
-    default:                    // released or lost
+    case LV_EVENT_RELEASED: {
+        bool fire = k->pending && k->gseq == gestures_seq();
+        int key = k->key;
+        lv_point_t press = k->press;
+        k->pending = false;
+        set_key(kb, k, -1);
+        lv_obj_add_flag(k->preview, LV_OBJ_FLAG_HIDDEN);
+        if (fire && key >= 0) {
+            lv_indev_get_point(lv_indev_active(), &p);
+            if (LV_ABS(p.x - press.x) <= 24 && LV_ABS(p.y - press.y) <= 24) {
+                key_down(kb, k, key, false);        // may delete kb and free k on LV_EVENT_READY
+            }
+        }
+        break;
+    }
+    default:                    // LV_EVENT_PRESS_LOST
+        k->pending = false;
         set_key(kb, k, -1);
         lv_obj_add_flag(k->preview, LV_OBJ_FLAG_HIDDEN);
         break;
@@ -371,6 +438,7 @@ static void preview_deleted(lv_event_t *e)
 static void deleted(lv_event_t *e)
 {
     keyboard_t *k = lv_event_get_user_data(e);
+    gestures_set_keyboard_open(false);
     if (k->preview) {
         lv_obj_remove_event_cb(k->preview, preview_deleted);
         lv_obj_delete(k->preview);
@@ -433,6 +501,7 @@ lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const char *e
     lv_obj_center(letter);
     lv_obj_add_event_cb(k->preview, preview_deleted, LV_EVENT_DELETE, k);
     lv_obj_add_event_cb(kb, deleted, LV_EVENT_DELETE, k);
+    gestures_set_keyboard_open(true);
     lv_obj_add_state(textarea, LV_STATE_FOCUSED);
     show_page(kb, k, LETTERS);
     return kb;

@@ -32,8 +32,52 @@ static lv_obj_t *up_hint;           // pill that rises with the finger on a bott
 static bool back_ready;
 static bool up_ready;               // swiped up far enough; letting go now means home
 static bool game_mode;              // fullscreen game: narrow center bottom swipe, no side edge-back
+static int kb_count;                // > 0 while an on-screen keyboard is open
+static uint32_t gesture_seq;        // increments whenever a gesture takes over touch input
+static lv_point_t prev;             // previous poll point for jump detection
 static lv_point_t rest;             // where the finger rests, and since when
 static uint32_t rest_since;
+
+static void claim_touch(void)
+{
+    gesture_seq++;
+    lv_indev_wait_release(touch);
+}
+
+static bool hit_bottom_zone(const lv_point_t *p, bool narrow)
+{
+    if (narrow) {
+        return p->y >= UI_SCREEN_H - 22 && p->x >= 165 && p->x <= 315;
+    }
+    return p->y >= UI_SCREEN_H - EDGE_BOTTOM;
+}
+
+bool gestures_in_edge(const lv_point_t *p)
+{
+    if (!p) {
+        return false;
+    }
+    if (p->x < EDGE_SIDE || p->x >= UI_SCREEN_W - EDGE_SIDE) {
+        return true;
+    }
+    bool panel = quick_panel_is_open() || notif_shade_is_open();
+    bool narrow = (game_mode || kb_count > 0) && !panel && !recents_is_open();
+    return hit_bottom_zone(p, narrow);
+}
+
+uint32_t gestures_seq(void)
+{
+    return gesture_seq;
+}
+
+void gestures_set_keyboard_open(bool on)
+{
+    if (on) {
+        kb_count++;
+    } else if (kb_count > 0) {
+        kb_count--;
+    }
+}
 
 static void finish(void)
 {
@@ -60,7 +104,7 @@ static void back_swipe(int dist, int y)
         back_ready = false;
         return;
     }
-    lv_indev_wait_release(touch);   // from here on the app does not see this touch
+    claim_touch();                  // from here on the app does not see this touch
     back_ready = dist >= DIST_BACK;
     int out = LV_MIN(dist, DIST_BACK) * (BUBBLE + 10) / DIST_BACK;
     lv_obj_set_pos(bubble, edge == LEFT ? out - BUBBLE : UI_SCREEN_W - out,
@@ -102,7 +146,7 @@ static void poll(lv_timer_t *t)
     switch (edge) {
     case TOP:
         if (dy > DIST_VERTICAL && dy > abs(dx)) {
-            lv_indev_wait_release(touch);
+            claim_touch();
             int sx = start.x;
             finish();
             if (sx < UI_SCREEN_W / 2) {
@@ -115,9 +159,16 @@ static void poll(lv_timer_t *t)
     case BOTTOM: {
         bool shade_open = notif_shade_is_open();
         bool panel_open = quick_panel_is_open();
+        if (kb_count > 0 && !panel_open && !shade_open && !recents_is_open()) {
+            // Two-thumb jump from Space to a letter row is not a Home swipe
+            if (LV_ABS(p.x - prev.x) > 120 || LV_ABS(p.y - prev.y) > 120) {
+                finish();
+                break;
+            }
+        }
         int need_up = (game_mode && !panel_open && !shade_open && !recents_is_open()) ? 72 : DIST_VERTICAL;
         if (!up_ready && -dy > need_up && -dy > abs(dx)) {
-            lv_indev_wait_release(touch);
+            claim_touch();
             up_ready = true;
             rest = p;
             rest_since = lv_tick_get();
@@ -147,7 +198,7 @@ static void poll(lv_timer_t *t)
     }
     case HOME_SWIPE:
         if (abs(dx) >= DIST_HOME_SWIPE && abs(dx) > abs(dy)) {
-            lv_indev_wait_release(touch);
+            claim_touch();
             finish();
             int pg = launcher_current_page();
             if (dx < 0 && pg + 1 < launcher_page_count()) {
@@ -167,6 +218,7 @@ static void poll(lv_timer_t *t)
         back_swipe(edge == LEFT ? dx : -dx, p.y);
         break;
     }
+    prev = p;
 }
 
 static void pressed(lv_event_t *e)
@@ -176,12 +228,12 @@ static void pressed(lv_event_t *e)
     }
     touch = lv_indev_active();
     lv_indev_get_point(touch, &start);
+    prev = start;
     bool panel = quick_panel_is_open() || notif_shade_is_open();
     bool app = app_sm_get_state() == APP_STATE_APP || recents_is_open() || notif_shade_is_open();
     bool in_game = game_mode && app_sm_get_state() == APP_STATE_APP && !panel && !recents_is_open();
-    bool hit_bottom = in_game
-        ? (start.y >= UI_SCREEN_H - 22 && start.x >= 165 && start.x <= 315)
-        : (start.y >= UI_SCREEN_H - EDGE_BOTTOM);
+    bool narrow_bottom = (in_game || (kb_count > 0 && !panel && !recents_is_open()));
+    bool hit_bottom = hit_bottom_zone(&start, narrow_bottom);
     if (start.y < EDGE_TOP && !panel) {
         edge = TOP;
     } else if (hit_bottom) {

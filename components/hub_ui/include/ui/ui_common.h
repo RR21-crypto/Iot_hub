@@ -172,3 +172,8 @@ lv_obj_t *ui_card_create(lv_obj_t *parent, const char *title);
  * @brief Opaque rounded card for fast-scrolling sheets; non-clickable so drags scroll cleanly
  */
 lv_obj_t *ui_solid_card_create(lv_obj_t *parent, const char *title);
+
+/**
+ * @brief Set text and max length safely without O(N^2) per-character relayout
+ */
+void ui_textarea_set(lv_obj_t *ta, const char *text, uint32_t max_len);

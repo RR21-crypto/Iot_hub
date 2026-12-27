@@ -629,14 +629,9 @@ static void open_prof_name_editor(int prof_idx)
     d.ta_prof = lv_textarea_create(card);
     lv_obj_set_width(d.ta_prof, lv_pct(100));
     lv_textarea_set_one_line(d.ta_prof, true);
-    lv_textarea_set_max_length(d.ta_prof, 18);
     lv_textarea_set_placeholder_text(d.ta_prof, "e.g. Gaming, Room, Work");
-    if (prof_idx >= 0) {
-        const deck_profile_t *p = deck_profiles_get(prof_idx);
-        if (p) {
-            lv_textarea_set_text(d.ta_prof, p->name);
-        }
-    }
+    const deck_profile_t *p = prof_idx >= 0 ? deck_profiles_get(prof_idx) : NULL;
+    ui_textarea_set(d.ta_prof, p ? p->name : "", 18);
 
     lv_obj_t *r = lv_obj_create(card);
     lv_obj_remove_style_all(r);

@@ -141,7 +141,12 @@ static void dialog_close_async(void *unused)
 
 static void connect_clicked(lv_event_t *e)
 {
-    wifi_svc_connect(join_ssid, lv_textarea_get_text(ta_password));
+    const char *pw = lv_textarea_get_text(ta_password);
+    if (strlen(pw) < 8) {
+        ui_toast_show("Password must be at least 8 characters");
+        return;
+    }
+    wifi_svc_connect(join_ssid, pw);
     lv_obj_add_flag(lv_obj_get_parent(list_aps), LV_OBJ_FLAG_HIDDEN);
     update_wifi();
     lv_async_call(dialog_close_async, NULL);    // don't delete the dialog inside its own event

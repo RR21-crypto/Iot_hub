@@ -27,3 +27,18 @@ void gestures_watch(lv_indev_t *indev);
  *        accidentally exit the game. Top edge (Notifications / Control Center) stays active.
  */
 void gestures_set_game_mode(bool on);
+
+/**
+ * @brief Narrow the bottom Home gesture zone while an on-screen keyboard is open
+ */
+void gestures_set_keyboard_open(bool on);
+
+/**
+ * @brief True if `p` lies in an active edge gesture zone (sides or bottom)
+ */
+bool gestures_in_edge(const lv_point_t *p);
+
+/**
+ * @brief Monotonic counter incremented each time a gesture claims the current touch
+ */
+uint32_t gestures_seq(void);

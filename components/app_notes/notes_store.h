@@ -28,6 +28,11 @@ int notes_store_list(note_info_t *out, int max);
 esp_err_t notes_store_load(uint32_t id, char *buf, size_t len);
 
 /**
+ * @brief Load an entire note into a PSRAM buffer (caller frees). Returns NULL on error.
+ */
+char *notes_store_load_alloc(uint32_t id);
+
+/**
  * @brief Save a note
  *
  * @param[in,out] id 0 for a new note (receives the new id), otherwise the note to overwrite

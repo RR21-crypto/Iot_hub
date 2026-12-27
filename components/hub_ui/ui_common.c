@@ -482,6 +482,15 @@ lv_obj_t *ui_solid_card_create(lv_obj_t *parent, const char *title)
     return card;
 }
 
+void ui_textarea_set(lv_obj_t *ta, const char *text, uint32_t max_len)
+{
+    lv_textarea_set_max_length(ta, 0);
+    lv_textarea_set_text(ta, text ? text : "");
+    if (max_len > 0) {
+        lv_textarea_set_max_length(ta, max_len);
+    }
+}
+
 void ui_toast_show(const char *text)
 {
     island_message(LV_SYMBOL_BELL, text);
