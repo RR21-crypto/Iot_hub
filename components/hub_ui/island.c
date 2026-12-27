@@ -10,6 +10,7 @@
 #define CLOCK_H         26
 #define MAX_W           360
 #define MIN_W           160
+#define MAX_H           84
 #define PAD_LEFT        52          // room for the icon
 #define PAD_RIGHT       22
 #define MESSAGE_MS      4000
@@ -111,11 +112,14 @@ static void show(const char *icon, const char *text)
     const int max_text = MAX_W - PAD_LEFT - PAD_RIGHT;
     lv_point_t size;
     lv_text_get_size(&size, text, &ui_font_16, 0, 0, max_text, LV_TEXT_FLAG_NONE);
-    int w = LV_MAX(MIN_W, size.x + PAD_LEFT + PAD_RIGHT), h = LV_MAX(48, size.y + 24);
+    int text_h = LV_MIN(size.y, MAX_H - 20);
+    int w = LV_MAX(MIN_W, size.x + PAD_LEFT + PAD_RIGHT);
+    int h = LV_CLAMP(48, size.y + 24, MAX_H);
+    lv_label_set_long_mode(text_lbl, size.y > text_h ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text(icon_lbl, icon);
     lv_label_set_text(text_lbl, text);
-    lv_obj_set_size(text_lbl, w - PAD_LEFT - PAD_RIGHT + 1, size.y);
-    lv_obj_set_pos(text_lbl, PAD_LEFT, (h - size.y) / 2);
+    lv_obj_set_size(text_lbl, w - PAD_LEFT - PAD_RIGHT + 1, text_h);
+    lv_obj_set_pos(text_lbl, PAD_LEFT, (h - text_h) / 2);
     lv_obj_set_pos(icon_lbl, 20, (h - lv_font_get_line_height(&ui_font_20)) / 2);
     set_open(true);
     resize(w, h);

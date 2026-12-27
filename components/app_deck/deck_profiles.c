@@ -34,52 +34,59 @@ static bool ensure_profiles(void)
     return profiles != NULL;
 }
 
+typedef struct {
+    const char *name;
+    const char *sym;
+} deck_icon_entry_t;
+
+static const deck_icon_entry_t icon_map[] = {
+    { "mute",       LV_SYMBOL_MUTE },
+    { "vol",        LV_SYMBOL_VOLUME_MAX },
+    { "vol_down",   LV_SYMBOL_VOLUME_MID },
+    { "play",       LV_SYMBOL_PLAY },
+    { "pause",      LV_SYMBOL_PAUSE },
+    { "next",       LV_SYMBOL_RIGHT },
+    { "prev",       LV_SYMBOL_LEFT },
+    { "up",         LV_SYMBOL_UP },
+    { "arrow_down", LV_SYMBOL_DOWN },
+    { "list",       LV_SYMBOL_LIST },
+    { "shot",       LV_SYMBOL_IMAGE },
+    { "lock",       LV_SYMBOL_EYE_CLOSE },
+    { "lamp",       LV_SYMBOL_EYE_OPEN },
+    { "fan",        LV_SYMBOL_REFRESH },
+    { "power",      LV_SYMBOL_BELL },
+    { "edit",       LV_SYMBOL_EDIT },
+    { "file",       LV_SYMBOL_FILE },
+    { "build",      LV_SYMBOL_SETTINGS },
+    { "ok",         LV_SYMBOL_OK },
+    { "down",       LV_SYMBOL_DOWNLOAD },
+    { "plus",       LV_SYMBOL_PLUS },
+    { "warning",    LV_SYMBOL_WARNING },
+};
+
 static const char *icon_from_name(const char *name)
 {
     if (!name || !name[0]) {
         return LV_SYMBOL_SETTINGS;
     }
-    if (strcasecmp(name, "mute") == 0)       return LV_SYMBOL_MUTE;
-    if (strcasecmp(name, "vol") == 0)        return LV_SYMBOL_VOLUME_MAX;
-    if (strcasecmp(name, "play") == 0)       return LV_SYMBOL_PLAY;
-    if (strcasecmp(name, "pause") == 0)      return LV_SYMBOL_PAUSE;
-    if (strcasecmp(name, "next") == 0)       return LV_SYMBOL_RIGHT;
-    if (strcasecmp(name, "prev") == 0)       return LV_SYMBOL_LEFT;
-    if (strcasecmp(name, "shot") == 0)       return LV_SYMBOL_IMAGE;
-    if (strcasecmp(name, "lock") == 0)       return LV_SYMBOL_EYE_CLOSE;
-    if (strcasecmp(name, "lamp") == 0)       return LV_SYMBOL_EYE_OPEN;
-    if (strcasecmp(name, "fan") == 0)        return LV_SYMBOL_REFRESH;
-    if (strcasecmp(name, "power") == 0)      return LV_SYMBOL_BELL;
-    if (strcasecmp(name, "edit") == 0)       return LV_SYMBOL_EDIT;
-    if (strcasecmp(name, "file") == 0)       return LV_SYMBOL_FILE;
-    if (strcasecmp(name, "build") == 0)      return LV_SYMBOL_SETTINGS;
-    if (strcasecmp(name, "ok") == 0)         return LV_SYMBOL_OK;
-    if (strcasecmp(name, "down") == 0)       return LV_SYMBOL_DOWNLOAD;
-    if (strcasecmp(name, "plus") == 0)       return LV_SYMBOL_PLUS;
-    if (strcasecmp(name, "warning") == 0)    return LV_SYMBOL_WARNING;
+    for (size_t i = 0; i < sizeof(icon_map) / sizeof(icon_map[0]); i++) {
+        if (strcasecmp(name, icon_map[i].name) == 0) {
+            return icon_map[i].sym;
+        }
+    }
     return LV_SYMBOL_SETTINGS;
 }
 
 static const char *name_from_icon(const char *sym)
 {
-    if (!sym) return "build";
-    if (strcmp(sym, LV_SYMBOL_MUTE) == 0)       return "mute";
-    if (strcmp(sym, LV_SYMBOL_VOLUME_MAX) == 0) return "vol";
-    if (strcmp(sym, LV_SYMBOL_PLAY) == 0)       return "play";
-    if (strcmp(sym, LV_SYMBOL_PAUSE) == 0)      return "pause";
-    if (strcmp(sym, LV_SYMBOL_RIGHT) == 0)      return "next";
-    if (strcmp(sym, LV_SYMBOL_LEFT) == 0)       return "prev";
-    if (strcmp(sym, LV_SYMBOL_IMAGE) == 0)      return "shot";
-    if (strcmp(sym, LV_SYMBOL_EYE_CLOSE) == 0)  return "lock";
-    if (strcmp(sym, LV_SYMBOL_EYE_OPEN) == 0)   return "lamp";
-    if (strcmp(sym, LV_SYMBOL_REFRESH) == 0)    return "fan";
-    if (strcmp(sym, LV_SYMBOL_BELL) == 0)       return "power";
-    if (strcmp(sym, LV_SYMBOL_EDIT) == 0)       return "edit";
-    if (strcmp(sym, LV_SYMBOL_FILE) == 0)       return "file";
-    if (strcmp(sym, LV_SYMBOL_OK) == 0)         return "ok";
-    if (strcmp(sym, LV_SYMBOL_DOWNLOAD) == 0)   return "down";
-    if (strcmp(sym, LV_SYMBOL_PLUS) == 0)       return "plus";
-    if (strcmp(sym, LV_SYMBOL_WARNING) == 0)    return "warning";
+    if (!sym) {
+        return "build";
+    }
+    for (size_t i = 0; i < sizeof(icon_map) / sizeof(icon_map[0]); i++) {
+        if (strcmp(sym, icon_map[i].sym) == 0) {
+            return icon_map[i].name;
+        }
+    }
     return "build";
 }
 
@@ -109,17 +116,17 @@ static void load_defaults(void)
         .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LGUI, .keycode = BT_HID_KEY_L,
     };
     w->keys[3] = (deck_key_t) {
-        .label = "Desk lamp", .sub = "Off", .symbol = LV_SYMBOL_EYE_OPEN,
+        .label = "Desk lamp", .sub = "--", .symbol = LV_SYMBOL_EYE_OPEN,
         .kind = DECK_KEY_MQTT,
         .pub_topic = "anna/desk/lamp/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state",
     };
     w->keys[4] = (deck_key_t) {
-        .label = "Fan", .sub = "Off", .symbol = LV_SYMBOL_REFRESH,
+        .label = "Fan", .sub = "--", .symbol = LV_SYMBOL_REFRESH,
         .kind = DECK_KEY_MQTT,
         .pub_topic = "anna/desk/fan/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state",
     };
     w->keys[5] = (deck_key_t) {
-        .label = "Soldering", .sub = "Off", .symbol = LV_SYMBOL_WARNING,
+        .label = "Soldering", .sub = "--", .symbol = LV_SYMBOL_WARNING,
         .kind = DECK_KEY_MQTT,
         .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state",
     };
@@ -141,11 +148,11 @@ static void load_defaults(void)
         .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_NEXT,
     };
     m->keys[3] = (deck_key_t) {
-        .label = "Vol down", .sub = "Volume", .symbol = LV_SYMBOL_DOWN,
+        .label = "Vol down", .sub = "Volume", .symbol = LV_SYMBOL_VOLUME_MID,
         .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN,
     };
     m->keys[4] = (deck_key_t) {
-        .label = "Vol up", .sub = "Volume", .symbol = LV_SYMBOL_UP,
+        .label = "Vol up", .sub = "Volume", .symbol = LV_SYMBOL_VOLUME_MAX,
         .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_UP,
     };
     m->keys[5] = (deck_key_t) {
@@ -245,7 +252,7 @@ static bool parse_json_into(const char *json_text, bool append, const char *forc
                 strlcpy(k->pub_payload, cJSON_IsString(jpay) ? jpay->valuestring : "TOGGLE", sizeof(k->pub_payload));
                 strlcpy(k->state_topic, cJSON_IsString(jst) ? jst->valuestring : "", sizeof(k->state_topic));
                 if (!k->sub[0]) {
-                    strlcpy(k->sub, "Off", sizeof(k->sub));
+                    strlcpy(k->sub, "--", sizeof(k->sub));
                 }
             } else if (strcasecmp(ks, "ble_media") == 0) {
                 k->kind = DECK_KEY_BLE_MEDIA;
@@ -332,6 +339,7 @@ static void append_installed_packs(void)
 
 static void register_mqtt_topics(void)
 {
+    mqtt_svc_clear_topics();
     for (int i = 0; i < profile_count; i++) {
         for (int k = 0; k < profiles[i].key_count; k++) {
             const deck_key_t *dk = &profiles[i].keys[k];

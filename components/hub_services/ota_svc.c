@@ -87,11 +87,12 @@ static pin_result_t verify_pin_query(httpd_req_t *req)
         return PIN_LOCKED;
     }
 
-    char query[320], value[8];
-    bool match = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK
-                 && httpd_query_key_value(query, "code", value, sizeof(value)) == ESP_OK
-                 && strlen(value) == 4
-                 && ct_equal_4(value, pin_code);
+    char query[320], value[8] = { 0 };
+    bool has_val = (httpd_req_get_hdr_value_str(req, "X-Anna-Pin", value, sizeof(value)) == ESP_OK);
+    if (!has_val && httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        has_val = (httpd_query_key_value(query, "code", value, sizeof(value)) == ESP_OK);
+    }
+    bool match = has_val && strlen(value) == 4 && ct_equal_4(value, pin_code);
     if (match) {
         pin_failures = 0;
         return PIN_OK;
@@ -234,9 +235,9 @@ static const char page_fmt[] =
     "s=document.getElementById('s'),p=document.getElementById('p');p.value=0;"
     "if(!f){s.textContent='Choose a signed .aota file first';return}"
     "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
-    "fetch('/check?code='+c).then(function(r){if(r.status===429){s.textContent='Locked 30s. Check new PIN.';return}"
+    "fetch('/check',{headers:{'X-Anna-Pin':c}}).then(function(r){if(r.status===429){s.textContent='Locked 30s. Check new PIN.';return}"
     "if(!r.ok){s.textContent='Wrong PIN.';return}"
-    "var x=new XMLHttpRequest();x.open('POST','/update?code='+c);"
+    "var x=new XMLHttpRequest();x.open('POST','/update');x.setRequestHeader('X-Anna-Pin',c);"
     "x.upload.onprogress=function(e){p.value=e.loaded*100/e.total};"
     "x.onload=function(){s.textContent=x.responseText};x.onerror=function(){s.textContent='Connection failed'};"
     "s.textContent='Uploading...';x.send(f)})}"
@@ -245,13 +246,13 @@ static const char page_fmt[] =
     "if(!fs.length){s.textContent='Choose file(s) first';return}"
     "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
     "for(var i=0;i<fs.length;i++){s.textContent='Uploading '+fs[i].name+' ('+(i+1)+'/'+fs.length+')...';"
-    "var r=await fetch('/sd-upload?code='+c+'&dir='+d+'&name='+encodeURIComponent(fs[i].name),{method:'POST',body:fs[i]});"
+    "var r=await fetch('/sd-upload?dir='+d+'&name='+encodeURIComponent(fs[i].name),{method:'POST',headers:{'X-Anna-Pin':c},body:fs[i]});"
     "if(!r.ok){s.textContent=await r.text();return}}s.textContent='Uploaded '+fs.length+' file(s) to MicroSD!';}"
     "async function sendn(){var c=document.getElementById('c').value,t=document.getElementById('nt').value||'Phone',"
     "b=document.getElementById('nb').value,s=document.getElementById('ns');"
     "if(!b){s.textContent='Enter a message first';return}"
     "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
-    "var r=await fetch('/notify?code='+c+'&title='+encodeURIComponent(t),{method:'POST',body:b});"
+    "var r=await fetch('/notify?title='+encodeURIComponent(t),{method:'POST',headers:{'X-Anna-Pin':c},body:b});"
     "s.textContent=r.ok?'Notification sent!':await r.text();}"
     "</script></body></html>";
 
@@ -763,10 +764,36 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "OK");
 }
 
+#define NOTIFY_Q_LEN    4
+typedef struct {
+    char title[28];
+    char body[200];
+} notify_msg_t;
+
 static portMUX_TYPE notify_lock = portMUX_INITIALIZER_UNLOCKED;
-static bool notify_pending;
-static char notify_title[28];
-static char notify_body[112];
+static notify_msg_t notify_q[NOTIFY_Q_LEN];
+static int notify_head;
+static int notify_count;
+
+static void sanitize_notify_body(char *s)
+{
+    size_t len = strlen(s);
+    // Avoid cutting in the middle of a UTF-8 sequence
+    while (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0x80) {
+        len--;
+    }
+    if (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0xC0) {
+        len--;
+    }
+    size_t w = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\n' || c == '\t' || c >= 0x20) {
+            s[w++] = (char)c;
+        }
+    }
+    s[w] = '\0';
+}
 
 static void url_decode_into(const char *src, char *dst, size_t dst_sz)
 {
@@ -795,10 +822,11 @@ bool ota_svc_take_notify(char *title, size_t title_sz, char *body, size_t body_s
 {
     bool got = false;
     portENTER_CRITICAL(&notify_lock);
-    if (notify_pending) {
-        strlcpy(title, notify_title, title_sz);
-        strlcpy(body, notify_body, body_sz);
-        notify_pending = false;
+    if (notify_count > 0) {
+        strlcpy(title, notify_q[notify_head].title, title_sz);
+        strlcpy(body, notify_q[notify_head].body, body_sz);
+        notify_head = (notify_head + 1) % NOTIFY_Q_LEN;
+        notify_count--;
         got = true;
     }
     portEXIT_CRITICAL(&notify_lock);
@@ -827,7 +855,7 @@ static esp_err_t notify_post(httpd_req_t *req)
         httpd_query_key_value(query, "title", raw_title, sizeof(raw_title));
     }
 
-    char body_buf[112] = { 0 };
+    char body_buf[200] = { 0 };
     size_t want = (size_t)req->content_len;
     if (want >= sizeof(body_buf)) {
         want = sizeof(body_buf) - 1;
@@ -847,6 +875,11 @@ static esp_err_t notify_post(httpd_req_t *req)
         got += (size_t)n;
     }
     body_buf[got] = '\0';
+    sanitize_notify_body(body_buf);
+    if (!body_buf[0]) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Message empty.");
+    }
 
     char decoded_title[28];
     url_decode_into(raw_title, decoded_title, sizeof(decoded_title));
@@ -855,9 +888,17 @@ static esp_err_t notify_post(httpd_req_t *req)
     }
 
     portENTER_CRITICAL(&notify_lock);
-    strlcpy(notify_title, decoded_title, sizeof(notify_title));
-    strlcpy(notify_body, body_buf, sizeof(notify_body));
-    notify_pending = true;
+    int slot;
+    if (notify_count < NOTIFY_Q_LEN) {
+        slot = (notify_head + notify_count) % NOTIFY_Q_LEN;
+        notify_count++;
+    } else {
+        // Queue full: drop oldest
+        slot = notify_head;
+        notify_head = (notify_head + 1) % NOTIFY_Q_LEN;
+    }
+    strlcpy(notify_q[slot].title, decoded_title, sizeof(notify_q[slot].title));
+    strlcpy(notify_q[slot].body, body_buf, sizeof(notify_q[slot].body));
     portEXIT_CRITICAL(&notify_lock);
 
     hub_events_post(HUB_EVT_NOTIFY, 0);

@@ -9,6 +9,8 @@
 #include <string.h>
 #include <time.h>
 #include "esp_heap_caps.h"
+#include "app_registry.h"
+#include "app_sm.h"
 #include "services/time_svc.h"
 #include "ui/island.h"
 #include "ui/motion.h"
@@ -24,7 +26,7 @@
 typedef struct {
     char icon[8];
     char title[28];
-    char text[112];
+    char text[200];
     char time_str[8];
     bool unread;
 } notif_item_t;
@@ -129,6 +131,85 @@ static void clear_clicked(lv_event_t *e)
     notif_shade_clear();
 }
 
+static void copy_utf8_ellipsis(char *dst, size_t dst_sz, const char *src)
+{
+    if (!dst || dst_sz == 0) {
+        return;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t slen = strlen(src);
+    if (slen < dst_sz) {
+        memcpy(dst, src, slen + 1);
+        return;
+    }
+    size_t cut = dst_sz > 4 ? dst_sz - 4 : 0;
+    while (cut > 0 && ((unsigned char)src[cut] & 0xC0) == 0x80) {
+        cut--;
+    }
+    memcpy(dst, src, cut);
+    if (dst_sz > 4) {
+        memcpy(dst + cut, "...", 4);
+    } else {
+        dst[cut] = '\0';
+    }
+}
+
+static int app_index_for_title(const char *title)
+{
+    if (!title || !title[0]) {
+        return -1;
+    }
+    const char *target = title;
+    if (strcasecmp(title, "WiFi") == 0 || strcasecmp(title, "Bluetooth") == 0
+            || strcasecmp(title, "Update") == 0) {
+        target = "Settings";
+    } else if (strcasecmp(title, "Timer") == 0) {
+        target = "Clock";
+    }
+    for (size_t i = 0; i < app_registry_count(); i++) {
+        if (strcasecmp(app_registry_get(i)->name, target) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static void card_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!items || idx < 0 || idx >= count) {
+        return;
+    }
+    int app_idx = app_index_for_title(items[idx].title);
+    if (app_idx >= 0) {
+        ui_sound_beep(1);
+        notif_shade_close();
+        app_sm_request_open(app_idx);
+    }
+}
+
+static void dismiss_clicked(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!items || idx < 0 || idx >= count) {
+        return;
+    }
+    if (items[idx].unread && unread_cnt > 0) {
+        unread_cnt--;
+    }
+    if (idx < count - 1) {
+        memmove(&items[idx], &items[idx + 1], (size_t)(count - 1 - idx) * sizeof(*items));
+    }
+    count--;
+    statusbar_set_notif_count(unread_cnt);
+    ui_sound_beep(1);
+    lv_async_call(rebuild_async, NULL);
+}
+
 static void rebuild_list(void)
 {
     if (!list_box) {
@@ -164,11 +245,6 @@ static void rebuild_list(void)
         lv_label_set_text(t, "No notifications yet");
         lv_obj_set_style_text_font(t, &ui_font_20, 0);
         lv_obj_set_style_text_color(t, lv_color_hex(p->text), 0);
-
-        lv_obj_t *hint = lv_label_create(empty);
-        lv_label_set_text(hint, "Top-right swipe opens Control Center");
-        lv_obj_set_style_text_font(hint, &ui_font_14, 0);
-        lv_obj_set_style_text_color(hint, lv_color_hex(p->text_dim), 0);
         return;
     }
 
@@ -185,7 +261,13 @@ static void rebuild_list(void)
         lv_obj_set_style_pad_column(card, 12, 0);
         lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
+        if (app_index_for_title(it->title) >= 0) {
+            lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(card, card_clicked, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+        } else {
+            lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        }
 
         lv_obj_t *badge = lv_obj_create(card);
         lv_obj_remove_style_all(badge);
@@ -232,6 +314,19 @@ static void rebuild_list(void)
         lv_label_set_long_mode(body, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(body, &ui_font_14, 0);
         lv_obj_set_style_text_color(body, lv_color_hex(p->text_dim), 0);
+
+        lv_obj_t *btn_x = lv_button_create(card);
+        lv_obj_set_size(btn_x, 32, 32);
+        lv_obj_set_style_radius(btn_x, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_shadow_width(btn_x, 0, 0);
+        lv_obj_set_style_bg_color(btn_x, lv_color_hex(p->track), 0);
+        lv_obj_remove_flag(btn_x, LV_OBJ_FLAG_PRESS_LOCK);
+        lv_obj_add_event_cb(btn_x, dismiss_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *lx = lv_label_create(btn_x);
+        lv_label_set_text(lx, LV_SYMBOL_CLOSE);
+        lv_obj_set_style_text_font(lx, &ui_font_14, 0);
+        lv_obj_set_style_text_color(lx, lv_color_hex(p->text_dim), 0);
+        lv_obj_center(lx);
     }
 }
 
@@ -330,7 +425,7 @@ void notif_shade_push(const char *icon, const char *title, const char *text, boo
         memset(it, 0, sizeof(*it));
         strlcpy(it->icon, icon && icon[0] ? icon : LV_SYMBOL_BELL, sizeof(it->icon));
         strlcpy(it->title, title && title[0] ? title : "Hub", sizeof(it->title));
-        strlcpy(it->text, text, sizeof(it->text));
+        copy_utf8_ellipsis(it->text, sizeof(it->text), text);
 
         struct tm now;
         if (time_svc_now(&now)) {

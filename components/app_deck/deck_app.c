@@ -88,7 +88,7 @@ static const key_preset_t key_presets[] = {
     { .cat = "PC Media",    .key = { .label = "Next track",   .sub = "Media",        .symbol = LV_SYMBOL_RIGHT,      .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_NEXT } },
     { .cat = "PC Media",    .key = { .label = "Previous",     .sub = "Media",        .symbol = LV_SYMBOL_LEFT,       .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_PREV } },
     { .cat = "PC Media",    .key = { .label = "Vol up",       .sub = "Volume",       .symbol = LV_SYMBOL_VOLUME_MAX, .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_UP } },
-    { .cat = "PC Media",    .key = { .label = "Vol down",     .sub = "Volume",       .symbol = LV_SYMBOL_DOWNLOAD,   .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN } },
+    { .cat = "PC Media",    .key = { .label = "Vol down",     .sub = "Volume",       .symbol = LV_SYMBOL_VOLUME_MID, .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN } },
     { .cat = "PC Media",    .key = { .label = "Mute audio",   .sub = "System",       .symbol = LV_SYMBOL_MUTE,       .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_MUTE } },
 
     { .cat = "PC Shortcut", .key = { .label = "Mute mic",     .sub = "Ctrl+Shift+M", .symbol = LV_SYMBOL_MUTE,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = 0x10 } },
@@ -99,13 +99,13 @@ static const key_preset_t key_presets[] = {
     { .cat = "PC Shortcut", .key = { .label = "Undo",         .sub = "Ctrl+Z",       .symbol = LV_SYMBOL_LEFT,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x1D } },
     { .cat = "PC Shortcut", .key = { .label = "Save",         .sub = "Ctrl+S",       .symbol = LV_SYMBOL_OK,         .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x16 } },
     { .cat = "PC Shortcut", .key = { .label = "Close tab",    .sub = "Ctrl+W",       .symbol = LV_SYMBOL_EYE_CLOSE,  .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x1A } },
-    { .cat = "PC Shortcut", .key = { .label = "Terminal",     .sub = "Ctrl+`",       .symbol = LV_SYMBOL_FILE,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x35 } },
+    { .cat = "PC Shortcut", .key = { .label = "Terminal",     .sub = "Ctrl+`",       .symbol = LV_SYMBOL_LIST,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x35 } },
     { .cat = "PC Shortcut", .key = { .label = "Build",        .sub = "Ctrl+Shift+B", .symbol = LV_SYMBOL_SETTINGS,   .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = 0x05 } },
 
-    { .cat = "IoT MQTT",    .key = { .label = "Desk lamp",    .sub = "Off",          .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/lamp/cmd",   .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state" } },
-    { .cat = "IoT MQTT",    .key = { .label = "Lab fan",      .sub = "Off",          .symbol = LV_SYMBOL_REFRESH,    .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/fan/cmd",    .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state" } },
-    { .cat = "IoT MQTT",    .key = { .label = "Room light",   .sub = "Off",          .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/room/light/cmd",  .pub_payload = "TOGGLE", .state_topic = "anna/room/light/state" } },
-    { .cat = "IoT MQTT",    .key = { .label = "Power plug",   .sub = "Off",          .symbol = LV_SYMBOL_BELL,       .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Desk lamp",    .sub = "--",           .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/lamp/cmd",   .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Lab fan",      .sub = "--",           .symbol = LV_SYMBOL_REFRESH,    .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/fan/cmd",    .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Room light",   .sub = "--",           .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/room/light/cmd",  .pub_payload = "TOGGLE", .state_topic = "anna/room/light/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Power plug",   .sub = "--",           .symbol = LV_SYMBOL_BELL,       .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state" } },
 };
 
 static bool state_is_on(const char *val)
@@ -176,7 +176,7 @@ static void style_key_state(int idx, const deck_key_t *dk)
                 lv_label_set_text(ku->sub, state_text);
             }
         } else if (ku->sub) {
-            lv_label_set_text(ku->sub, dk->sub[0] ? dk->sub : "Off");
+            lv_label_set_text(ku->sub, "--");
         }
     }
     if (lit) {
@@ -708,6 +708,8 @@ static void open_prof_name_editor(int prof_idx)
     lv_obj_set_width(d.ta_prof, lv_pct(100));
     lv_textarea_set_one_line(d.ta_prof, true);
     lv_textarea_set_placeholder_text(d.ta_prof, "e.g. Gaming, Room, Work");
+    lv_obj_set_style_bg_color(d.ta_prof, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_prof, lv_color_hex(UI_COLOR_TEXT), 0);
     const deck_profile_t *p = prof_idx >= 0 ? deck_profiles_get(prof_idx) : NULL;
     ui_textarea_set(d.ta_prof, p ? p->name : "", 18);
 
@@ -975,7 +977,9 @@ static void show_setup(void)
     d.ta_uri = lv_textarea_create(c_mq);
     lv_obj_set_width(d.ta_uri, lv_pct(100));
     lv_textarea_set_one_line(d.ta_uri, true);
-    lv_textarea_set_placeholder_text(d.ta_uri, "mqtt://192.168.1.10:1883");
+    lv_textarea_set_placeholder_text(d.ta_uri, "mqtt://host:1883");
+    lv_obj_set_style_bg_color(d.ta_uri, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_uri, lv_color_hex(UI_COLOR_TEXT), 0);
     if (mq.uri[0]) {
         ui_textarea_set(d.ta_uri, mq.uri, 0);
     }
@@ -992,6 +996,8 @@ static void show_setup(void)
     lv_obj_set_flex_grow(d.ta_user, 1);
     lv_textarea_set_one_line(d.ta_user, true);
     lv_textarea_set_placeholder_text(d.ta_user, "User (keep)");
+    lv_obj_set_style_bg_color(d.ta_user, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_user, lv_color_hex(UI_COLOR_TEXT), 0);
     if (mq.user[0]) {
         ui_textarea_set(d.ta_user, mq.user, 0);
     }
@@ -1002,6 +1008,8 @@ static void show_setup(void)
     lv_textarea_set_one_line(d.ta_pass, true);
     lv_textarea_set_password_mode(d.ta_pass, true);
     lv_textarea_set_placeholder_text(d.ta_pass, "Pass (keep)");
+    lv_obj_set_style_bg_color(d.ta_pass, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_pass, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_obj_add_event_cb(d.ta_pass, mqtt_field_clicked, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *r2 = lv_obj_create(c_mq);
@@ -1140,7 +1148,7 @@ static void show_deck(void)
                 lv_obj_align(icon, LV_ALIGN_TOP_LEFT, 0, 0);
                 lv_obj_align(title, LV_ALIGN_BOTTOM_LEFT, 0, -18);
                 sub = lv_label_create(card);
-                lv_label_set_text(sub, dk->sub[0] ? dk->sub : "Off");
+                lv_label_set_text(sub, "--");
                 lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
                 lv_obj_set_width(sub, KEY_W - 28);
                 lv_obj_set_style_text_font(sub, &ui_font_14, 0);
@@ -1235,7 +1243,8 @@ static void deck_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
     show_deck();
-    ESP_LOGI(TAG, "opened profile '%s'", deck_profiles_get(d.profile_idx)->name);
+    const deck_profile_t *cur = deck_profiles_get(d.profile_idx);
+    ESP_LOGI(TAG, "opened profile '%s'", cur ? cur->name : "none");
 }
 
 static void deck_destroy(void)
@@ -1307,6 +1316,11 @@ static void deck_event(hub_event_id_t event, int arg)
     }
 }
 
+static void deck_tick(void)
+{
+    refresh_pc_stats();
+}
+
 HUB_APP_ICON(app_icon, deck);
 
 static const app_desc_t deck_app = {
@@ -1319,6 +1333,7 @@ static const app_desc_t deck_app = {
     .create = deck_create,
     .destroy = deck_destroy,
     .on_back = deck_back,
+    .on_tick = deck_tick,
     .on_event = deck_event,
 };
 HUB_REGISTER_APP(deck_app);

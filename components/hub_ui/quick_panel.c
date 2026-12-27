@@ -953,10 +953,11 @@ void quick_panel_apply_theme(void)
         return;
     }
     lv_obj_set_style_bg_color(panel, lv_color_hex(UI_COLOR_BG), 0);
-    lv_image_set_src(page_img, NULL);
     for (int i = 0; i < PLATES; i++) {
         lv_obj_set_style_bg_color(plate_obj[i], lv_color_hex(UI_COLOR_SURFACE), 0);
-        lv_obj_set_style_bg_opa(plate_obj[i], LV_OPA_COVER, 0);
+        if (!page_dsc) {
+            lv_obj_set_style_bg_opa(plate_obj[i], LV_OPA_COVER, 0);
+        }
         if (tiles[i].title) {
             lv_obj_set_style_text_color(tiles[i].title, lv_color_hex(UI_COLOR_TEXT), 0);
             lv_obj_set_style_text_color(tiles[i].state, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
@@ -1042,7 +1043,7 @@ void quick_panel_refresh(void)
     bt_svc_get_status(&bt);
     tile_set(BT, bt.enabled, bt.connected ? "Connected" : bt.pairing ? "Pairing..." : bt.enabled ? "On" : "Off");
     refresh_sd();
-    tile_set(SCREEN_OFF, false, "Tap wake");
+    tile_set(SCREEN_OFF, false, "Tap to wake");
     bool sound = ui_sound_is_enabled();
     tile_set(SOUND, sound, sound ? "On" : "Muted");
     set_text(tiles[SOUND].icon, sound ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);

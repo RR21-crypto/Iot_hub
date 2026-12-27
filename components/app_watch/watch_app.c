@@ -5,16 +5,21 @@
  * stopwatch/timer state survives closing the app; only the widgets are rebuilt.
  */
 #include <stdio.h>
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "app_registry.h"
 #include "services/time_svc.h"
 #include "ui/island.h"
 #include "ui/motion.h"
+#include "ui/notif_shade.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
 
 #define WATCH_REFRESH_MS    50      // stopwatch/timer display refresh while open
-#define WATCH_MAX_LAPS      20
+#define WATCH_MAX_LAPS      50
+#define NVS_NS_WATCH        "watch"
+#define NVS_KEY_CD_S        "cd_s"
 
 static const char *const day_names[] = {
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
@@ -27,12 +32,15 @@ static struct {
     int64_t start_us;       // when the current run started
     int64_t elapsed_us;     // time accumulated before the current run
     int laps;
+    int64_t *lap_us;        // PSRAM array of up to WATCH_MAX_LAPS recorded durations
 } sw;
 
 static struct {
     bool running;
     int64_t end_us;        // when it reaches zero (while running)
     int64_t left_us;        // remaining time (while paused)
+    bool saved_loaded;
+    uint16_t last_s;
 } tm_cd;
 
 /* ---------- widgets (only valid while the app is open) ---------- */
@@ -48,6 +56,7 @@ static lv_obj_t *cd_picker;     // row with both rollers
 static lv_obj_t *roller_min;
 static lv_obj_t *roller_sec;
 static lv_obj_t *btn_cd_start;
+static lv_obj_t *btn_cd_reset;
 static lv_timer_t *refresh_timer;
 
 static lv_obj_t *button_create(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
@@ -131,10 +140,40 @@ static void format_duration(char *buf, size_t len, int64_t us, bool hundredths)
     }
 }
 
+static void set_btn_enabled(lv_obj_t *btn, bool on)
+{
+    if (!btn) {
+        return;
+    }
+    if (on) {
+        lv_obj_remove_state(btn, LV_STATE_DISABLED);
+        lv_obj_set_style_opa(btn, LV_OPA_COVER, 0);
+    } else {
+        lv_obj_add_state(btn, LV_STATE_DISABLED);
+        lv_obj_set_style_opa(btn, LV_OPA_40, 0);
+    }
+}
+
+static void sw_update_laps_visibility(void)
+{
+    if (!list_laps) {
+        return;
+    }
+    lv_obj_t *sheet = lv_obj_get_parent(list_laps);
+    if (sw.laps > 0) {
+        lv_obj_remove_flag(sheet, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(sheet, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void sw_update_buttons(void)
 {
-    button_set_text(btn_sw_start, sw.running ? LV_SYMBOL_PAUSE " Stop" : LV_SYMBOL_PLAY " Start");
+    button_set_text(btn_sw_start, sw.running ? LV_SYMBOL_PAUSE " Pause" : LV_SYMBOL_PLAY " Start");
     button_set_text(btn_sw_lap, sw.running ? LV_SYMBOL_LIST " Lap" : LV_SYMBOL_REFRESH " Reset");
+    bool can_lap_or_reset = sw.running ? (sw.laps < WATCH_MAX_LAPS) : (sw.elapsed_us > 0 || sw.laps > 0);
+    set_btn_enabled(btn_sw_lap, can_lap_or_reset);
+    sw_update_laps_visibility();
 }
 
 static void sw_start_clicked(lv_event_t *e)
@@ -177,10 +216,18 @@ static void sw_lap_clicked(lv_event_t *e)
 {
     if (sw.running) {
         if (sw.laps >= WATCH_MAX_LAPS) {
+            ui_toast_show("Lap limit reached");
             return;
         }
+        int64_t now_us = sw_elapsed_us();
+        if (!sw.lap_us) {
+            sw.lap_us = heap_caps_calloc(WATCH_MAX_LAPS, sizeof(int64_t), MALLOC_CAP_SPIRAM);
+        }
+        if (sw.lap_us) {
+            sw.lap_us[sw.laps] = now_us;
+        }
         char left[20], t[16];
-        format_duration(t, sizeof(t), sw_elapsed_us(), true);
+        format_duration(t, sizeof(t), now_us, true);
         snprintf(left, sizeof(left), "Lap %d", ++sw.laps);
         add_lap_row(left, t);
     } else {                                // Reset
@@ -198,19 +245,21 @@ static void stopwatch_tab_create(lv_obj_t *tab)
     lv_obj_t *row = row_create(tab);
     btn_sw_start = button_create(row, "", sw_start_clicked);
     btn_sw_lap = button_create(row, "", sw_lap_clicked);
-    sw_update_buttons();
 
     list_laps = motion_scroller_create(tab);
     lv_obj_set_flex_flow(list_laps, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_hor(list_laps, 12, 0);
-    lv_obj_set_style_pad_bottom(list_laps, 12, 0);
+    lv_obj_set_style_pad_bottom(list_laps, 24, 0);
     lv_obj_set_style_pad_row(list_laps, 6, 0);
-    // Laps are not kept while the app is closed, only their count
-    if (sw.laps) {
-        char text[32];
-        snprintf(text, sizeof(text), "%d lap(s) recorded", sw.laps);
-        add_lap_row(text, NULL);
+    if (sw.laps > 0 && sw.lap_us) {
+        for (int i = 0; i < sw.laps; i++) {
+            char left[20], t[16];
+            format_duration(t, sizeof(t), sw.lap_us[i], true);
+            snprintf(left, sizeof(left), "Lap %d", i + 1);
+            add_lap_row(left, t);
+        }
     }
+    sw_update_buttons();
 }
 
 /* ---------- timer tab ---------- */
@@ -224,6 +273,35 @@ static int64_t cd_left_us(void)
     return left > 0 ? left : 0;
 }
 
+static void cd_load_last(void)
+{
+    if (tm_cd.saved_loaded) {
+        return;
+    }
+    tm_cd.saved_loaded = true;
+    tm_cd.last_s = 300;     // 5:00 default
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NS_WATCH, NVS_READONLY, &nvs) == ESP_OK) {
+        uint16_t v = 0;
+        if (nvs_get_u16(nvs, NVS_KEY_CD_S, &v) == ESP_OK && v > 0 && v < 3600) {
+            tm_cd.last_s = v;
+        }
+        nvs_close(nvs);
+    }
+}
+
+static void cd_save_last(uint16_t secs)
+{
+    tm_cd.last_s = secs;
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NS_WATCH, NVS_READWRITE, &nvs) == ESP_OK) {
+        if (nvs_set_u16(nvs, NVS_KEY_CD_S, secs) == ESP_OK) {
+            nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+}
+
 static void cd_update_controls(void)
 {
     bool idle = !tm_cd.running && tm_cd.left_us == 0;
@@ -232,10 +310,22 @@ static void cd_update_controls(void)
     if (idle) {
         lv_obj_remove_flag(cd_picker, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(lbl_cd, LV_OBJ_FLAG_HIDDEN);
+        int secs = roller_min && roller_sec
+                 ? (int)lv_roller_get_selected(roller_min) * 60 + (int)lv_roller_get_selected(roller_sec)
+                 : 0;
+        set_btn_enabled(btn_cd_start, secs > 0);
     } else {
         lv_obj_add_flag(cd_picker, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(lbl_cd, LV_OBJ_FLAG_HIDDEN);
+        set_btn_enabled(btn_cd_start, true);
     }
+    set_btn_enabled(btn_cd_reset, !idle);
+}
+
+static void cd_roller_changed(lv_event_t *e)
+{
+    (void)e;
+    cd_update_controls();
 }
 
 static void cd_start_clicked(lv_event_t *e)
@@ -249,8 +339,10 @@ static void cd_start_clicked(lv_event_t *e)
             if (secs == 0) {
                 return;
             }
+            cd_save_last((uint16_t)secs);
             tm_cd.left_us = (int64_t)secs * 1000000;
         }
+        island_hold(NULL, NULL);        // clear any previous "Time is up!" banner
         tm_cd.end_us = esp_timer_get_time() + tm_cd.left_us;
         tm_cd.running = true;
     }
@@ -278,7 +370,8 @@ static void cd_check(lv_timer_t *t)
 
     ui_screen_wake();
     ui_sound_beep(3);
-    island_hold(LV_SYMBOL_BELL, "Time is up!");     // until it is tapped
+    notif_shade_push(LV_SYMBOL_BELL, "Clock", "Time is up!", false);
+    island_hold(LV_SYMBOL_BELL, "Time is up! Tap to dismiss");     // until it is tapped
 }
 
 static lv_obj_t *roller_create(lv_obj_t *parent, const char *unit)
@@ -301,6 +394,12 @@ static lv_obj_t *roller_create(lv_obj_t *parent, const char *unit)
     lv_roller_set_options(roller, options, LV_ROLLER_MODE_NORMAL);
     lv_roller_set_visible_row_count(roller, 3);
     lv_obj_set_width(roller, 100);
+    lv_obj_set_style_bg_color(roller, lv_color_hex(UI_COLOR_SURFACE), 0);
+    lv_obj_set_style_text_color(roller, lv_color_hex(UI_COLOR_TEXT), 0);
+    lv_obj_set_style_border_color(roller, lv_color_hex(UI_COLOR_TRACK), 0);
+    lv_obj_set_style_bg_color(roller, lv_color_hex(UI_COLOR_ACCENT), LV_PART_SELECTED);
+    lv_obj_set_style_text_color(roller, lv_color_white(), LV_PART_SELECTED);
+    lv_obj_add_event_cb(roller, cd_roller_changed, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *lbl = lv_label_create(col);
     lv_label_set_text(lbl, unit);
     lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
@@ -309,17 +408,27 @@ static lv_obj_t *roller_create(lv_obj_t *parent, const char *unit)
 
 static void timer_tab_create(lv_obj_t *tab)
 {
-    cd_picker = row_create(tab);
+    cd_load_last();
+
+    // Fixed-height stage keeps Start/Reset buttons in one spot whether idle or running
+    lv_obj_t *stage = lv_obj_create(tab);
+    lv_obj_remove_style_all(stage);
+    lv_obj_set_size(stage, lv_pct(100), 178);
+    lv_obj_set_flex_flow(stage, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(stage, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(stage, LV_OBJ_FLAG_SCROLLABLE);
+
+    cd_picker = row_create(stage);
     roller_min = roller_create(cd_picker, "min");
     roller_sec = roller_create(cd_picker, "sec");
-    lv_roller_set_selected(roller_min, 5, LV_ANIM_OFF);
+    lv_roller_set_selected(roller_min, tm_cd.last_s / 60, LV_ANIM_OFF);
+    lv_roller_set_selected(roller_sec, tm_cd.last_s % 60, LV_ANIM_OFF);
 
-    lbl_cd = ui_digits_create(tab, &ui_font_48);
-    lv_obj_set_style_pad_ver(lbl_cd, 40, 0);
+    lbl_cd = ui_digits_create(stage, &ui_font_48);
 
     lv_obj_t *row = row_create(tab);
     btn_cd_start = button_create(row, "", cd_start_clicked);
-    button_create(row, LV_SYMBOL_STOP " Stop", cd_reset_clicked);
+    btn_cd_reset = button_create(row, LV_SYMBOL_REFRESH " Reset", cd_reset_clicked);
     cd_update_controls();
 }
 
@@ -398,7 +507,12 @@ static void watch_destroy(void)
     lv_timer_delete(refresh_timer);
     refresh_timer = NULL;
     tabview = NULL;
+    lbl_clock = NULL;
     list_laps = NULL;
+    btn_cd_start = NULL;
+    btn_cd_reset = NULL;
+    roller_min = NULL;
+    roller_sec = NULL;
 }
 
 static void watch_event(hub_event_id_t event, int arg)

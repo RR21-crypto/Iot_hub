@@ -64,7 +64,7 @@ bool gestures_in_edge(const lv_point_t *p)
         return true;
     }
     bool panel = quick_panel_is_open() || notif_shade_is_open();
-    bool narrow = (game_mode || kb_count > 0) && !panel && !recents_is_open();
+    bool narrow = (game_mode || kb_count > 0 || launcher_is_editing()) && !panel && !recents_is_open();
     return hit_bottom_zone(p, narrow);
 }
 
@@ -317,7 +317,7 @@ static void pressed(lv_event_t *e)
                  || notif_shade_is_open() || quick_panel_is_open() || ui_confirm_is_open()
                  || (app_sm_get_state() == APP_STATE_HOME && launcher_has_overlay());
     bool in_game = game_mode && app_sm_get_state() == APP_STATE_APP && !panel && !recents_is_open();
-    bool narrow_bottom = (in_game || (kb_count > 0 && !panel && !recents_is_open()));
+    bool narrow_bottom = (in_game || ((kb_count > 0 || launcher_is_editing()) && !panel && !recents_is_open()));
     bool hit_bottom = hit_bottom_zone(&start, narrow_bottom);
     if (start.y < EDGE_TOP && !panel) {
         edge = TOP;

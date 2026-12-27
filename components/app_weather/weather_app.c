@@ -29,6 +29,8 @@ static lv_obj_t *lbl_days[WEATHER_FORECAST_DAYS];
 static lv_obj_t *lbl_temps[WEATHER_FORECAST_DAYS];
 static lv_obj_t *lbl_status;
 static bool loading;
+static bool failed;
+static int64_t loading_since_us;
 
 // Location panel (NULL when closed)
 static lv_obj_t *panel;
@@ -88,7 +90,7 @@ static void show_location(void)
 {
     weather_location_t loc;
     weather_svc_get_location(&loc);
-    lv_label_set_text_fmt(lbl_location, "%s%s", loc.name, loc.is_auto ? "  (auto)" : "");
+    lv_label_set_text_fmt(lbl_location, "%s%s", loc.is_auto ? LV_SYMBOL_GPS " " : "", loc.name);
 }
 
 static void show_status(void)
@@ -98,6 +100,8 @@ static void show_status(void)
     wifi_svc_get_status(&wifi);
     if (loading) {
         lv_label_set_text(lbl_status, "Loading...");
+    } else if (failed) {
+        lv_label_set_text(lbl_status, "Update failed, tap refresh to try again.");
     } else if (weather_svc_get(&w)) {
         int age = age_min(&w);
         lv_label_set_text_fmt(lbl_status, age == 0 ? "Updated just now" : "Updated %d min ago", age);
@@ -147,6 +151,8 @@ static void refresh(void)
     wifi_svc_get_status(&wifi);
     if (wifi.state == WIFI_SVC_CONNECTED && weather_svc_refresh() == ESP_OK) {
         loading = true;
+        failed = false;
+        loading_since_us = esp_timer_get_time();
     }
     show_status();
 }
@@ -169,6 +175,8 @@ static void panel_close(void *unused)
 static void location_chosen(void)
 {
     loading = true;
+    failed = false;
+    loading_since_us = esp_timer_get_time();
     render();
     lv_async_call(panel_close, NULL);   // don't delete the panel inside its own event
 }
@@ -193,13 +201,17 @@ static void search_clicked(lv_event_t *e)
     }
     lv_obj_clean(list_results);
     lv_obj_remove_flag(list_results, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);    // make room for the results
+    if (kb) {
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);    // make room for the results
+    }
     lv_list_add_text(list_results, weather_svc_search(query) == ESP_OK ? "Searching..." : "Busy, try again.");
 }
 
 static void search_focused(lv_event_t *e)
 {
-    lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    if (kb) {
+        lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void cancel_clicked(lv_event_t *e)
@@ -253,7 +265,9 @@ static void location_clicked(lv_event_t *e)
     ta_search = lv_textarea_create(row);
     lv_obj_set_flex_grow(ta_search, 1);
     lv_textarea_set_one_line(ta_search, true);
-    lv_textarea_set_placeholder_text(ta_search, "Search a city, e.g. Batam");
+    lv_textarea_set_placeholder_text(ta_search, "Search a city");
+    lv_obj_set_style_bg_color(ta_search, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(ta_search, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_obj_add_event_cb(ta_search, search_focused, LV_EVENT_FOCUSED, NULL);
     button_create(row, LV_SYMBOL_RIGHT, search_clicked);
 
@@ -263,9 +277,11 @@ static void location_clicked(lv_event_t *e)
     lv_obj_add_flag(list_results, LV_OBJ_FLAG_HIDDEN);
 
     kb = ui_keyboard_create(panel, ta_search, LV_SYMBOL_OK);
-    lv_obj_add_flag(kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, lv_obj_get_style_pad_bottom(panel, 0));
-    lv_obj_add_event_cb(kb, search_clicked, LV_EVENT_READY, NULL);
+    if (kb) {
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, lv_obj_get_style_pad_bottom(panel, 0));
+        lv_obj_add_event_cb(kb, search_clicked, LV_EVENT_READY, NULL);
+    }
 }
 
 /* ---------- app callbacks ---------- */
@@ -332,6 +348,7 @@ static void weather_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(lbl_status, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
 
     loading = false;
+    failed = false;
     render();
     weather_t w;
     if (!weather_svc_get(&w) || age_min(&w) >= WEATHER_MAX_AGE_MIN) {
@@ -355,6 +372,10 @@ static void weather_destroy(void)
 
 static void weather_tick(void)
 {
+    if (loading && esp_timer_get_time() - loading_since_us >= 30LL * 1000000) {
+        loading = false;
+        failed = true;
+    }
     show_status();
 }
 
@@ -364,10 +385,8 @@ static void weather_event(hub_event_id_t event, int arg)
     switch (event) {
     case HUB_EVT_WEATHER_UPDATED:
         loading = false;
+        failed = (arg < 0);
         render();
-        if (arg < 0) {
-            lv_label_set_text(lbl_status, "Update failed, tap refresh to try again.");
-        }
         break;
     case HUB_EVT_WEATHER_SEARCH_DONE:
         show_results(arg);

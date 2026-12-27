@@ -28,10 +28,10 @@
 
 static const char *TAG = "gallery";
 
-#define GALLERY_MAX_FILES       32
-#define GALLERY_NAME_LEN        40
+#define GALLERY_MAX_FILES       64
+#define GALLERY_NAME_LEN        128
 #define GALLERY_SD_DIR          SD_SVC_ROOT_DIR "/gallery"
-#define GALLERY_PATH_LEN        96
+#define GALLERY_PATH_LEN        192
 #define GALLERY_MAX_JPG_BYTES   (2 * 1024 * 1024)
 #define GALLERY_MAX_GIF_BYTES   (4 * 1024 * 1024)
 
@@ -57,7 +57,7 @@ static struct {
     thumbs_t *thumbs;
     char base_dir[48];
     bool from_sd;
-    char names[GALLERY_MAX_FILES][GALLERY_NAME_LEN];
+    char (*names)[GALLERY_NAME_LEN];    // PSRAM-allocated while app is open
     int count;
     int index;
     lv_obj_t *view;         // full-screen picture; NULL while the grid is shown
@@ -110,6 +110,9 @@ static void scan_files(void)
     g.count = 0;
     g.from_sd = false;
     strlcpy(g.base_dir, STORAGE_ASSETS_PATH, sizeof(g.base_dir));
+    if (!g.names) {
+        return;
+    }
 
     // Prefer MicroSD (/sdcard/anna/gallery) when mounted and non-empty; fall back to /assets
     if (sd_svc_is_mounted()) {
@@ -608,10 +611,10 @@ static lv_obj_t *cell_create(lv_obj_t *grid, int index)
 
 static void grid_fill(lv_obj_t *grid)
 {
-    thumbs_t *t = calloc(1, sizeof(*t));
-    lv_obj_t **cells = calloc(g.count, sizeof(*cells));
-    lv_image_dsc_t *images = calloc(g.count, sizeof(*images));
-    char (*names)[GALLERY_NAME_LEN] = malloc(g.count * GALLERY_NAME_LEN);
+    thumbs_t *t = heap_caps_calloc(1, sizeof(*t), MALLOC_CAP_SPIRAM);
+    lv_obj_t **cells = heap_caps_calloc(g.count, sizeof(*cells), MALLOC_CAP_SPIRAM);
+    lv_image_dsc_t *images = heap_caps_calloc(g.count, sizeof(*images), MALLOC_CAP_SPIRAM);
+    char (*names)[GALLERY_NAME_LEN] = heap_caps_malloc((size_t)g.count * GALLERY_NAME_LEN, MALLOC_CAP_SPIRAM);
     for (int i = 0; i < g.count; i++) {
         lv_obj_t *cell = cell_create(grid, i);
         if (cells) {
@@ -702,6 +705,7 @@ static void gallery_create(lv_obj_t *parent)
 {
     memset(&g, 0, sizeof(g));
     g.root = parent;
+    g.names = heap_caps_calloc(GALLERY_MAX_FILES, GALLERY_NAME_LEN, MALLOC_CAP_SPIRAM);
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
@@ -719,6 +723,8 @@ static void gallery_destroy(void)
     free_picture();
     lv_obj_clean(g.root);       // before the pictures in it are freed
     stop_thumbs();
+    free(g.names);
+    g.names = NULL;
 }
 
 static void gallery_event(hub_event_id_t event, int arg)

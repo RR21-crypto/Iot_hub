@@ -262,6 +262,86 @@ static uint8_t *load_file_psram(const char *path, bool use_sd_lease, size_t max_
     return buf;
 }
 
+static uint8_t *load_text_preview(const char *path, bool use_sd_lease, size_t max_bytes,
+                                  size_t *out_size, bool *truncated, bool *read_err)
+{
+    *out_size = 0;
+    *truncated = false;
+    *read_err = false;
+    if (use_sd_lease && !sd_svc_io_begin()) {
+        *read_err = true;
+        return NULL;
+    }
+    FILE *fp = fopen(path, "rb");
+    uint8_t *buf = NULL;
+    size_t got = 0;
+    if (!fp) {
+        *read_err = true;
+    } else {
+        fseek(fp, 0, SEEK_END);
+        long len = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        if (len < 0) {
+            *read_err = true;
+        } else if (len > 0) {
+            size_t want = (size_t)len;
+            if (want > max_bytes) {
+                want = max_bytes;
+                *truncated = true;
+            }
+            buf = heap_caps_malloc(want + 32, MALLOC_CAP_SPIRAM);
+            if (!buf) {
+                *read_err = true;
+            } else {
+                got = fread(buf, 1, want, fp);
+                if (got == 0 && ferror(fp)) {
+                    free(buf);
+                    buf = NULL;
+                    *read_err = true;
+                } else {
+                    buf[got] = '\0';
+                }
+            }
+        }
+        fclose(fp);
+    }
+    if (use_sd_lease) {
+        sd_svc_io_end();
+    }
+    *out_size = got;
+    return buf;
+}
+
+static bool is_protected_user_file(void)
+{
+    if (f.kind != ROOT_USER) {
+        return false;
+    }
+    if (strcmp(f.preview_path, STORAGE_USER_PATH "/deck.json") == 0) {
+        return true;
+    }
+    size_t plen = strlen(STORAGE_USER_PATH "/packs/");
+    return strncmp(f.preview_path, STORAGE_USER_PATH "/packs/", plen) == 0;
+}
+
+static bool dir_has_entries(const char *path)
+{
+    DIR *dir = opendir(path);
+    if (!dir) {
+        return false;
+    }
+    bool any = false;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
+            any = true;
+            break;
+        }
+    }
+    closedir(dir);
+    return any;
+}
+
 static int entry_cmp(const void *a, const void *b)
 {
     const file_entry_t *ea = (const file_entry_t *)a;
@@ -370,7 +450,7 @@ static void close_confirm(void)
 static void confirm_delete_clicked(void *unused)
 {
     (void)unused;
-    if (f.kind == ROOT_ASSETS || !f.preview_path[0]) {
+    if (f.kind == ROOT_ASSETS || !f.preview_path[0] || is_protected_user_file()) {
         return;
     }
     bool use_sd = (f.kind == ROOT_SD);
@@ -537,23 +617,27 @@ static void open_file_preview(const file_entry_t *ent)
         lv_obj_set_scroll_dir(box, LV_DIR_VER);
 
         size_t sz = 0;
-        uint8_t *txt = load_file_psram(f.preview_path, use_sd, MAX_TEXT_BYTES, &sz);
+        bool truncated = false, read_err = false;
+        uint8_t *txt = load_text_preview(f.preview_path, use_sd, MAX_TEXT_BYTES, &sz, &truncated, &read_err);
         lv_obj_t *lbl = lv_label_create(box);
         lv_obj_set_width(lbl, lv_pct(100));
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT), 0);
-        if (txt && sz > 0) {
+        if (read_err) {
+            lv_label_set_text(lbl, "Cannot read file");
+        } else if (txt && sz > 0) {
             for (size_t i = 0; i < sz; i++) {
                 if (txt[i] < 0x20 && txt[i] != '\n' && txt[i] != '\r' && txt[i] != '\t') {
                     txt[i] = '.';
                 }
             }
+            if (truncated) {
+                memcpy(txt + sz, "\n\n... (truncated at 4 KB)", 26);
+            }
             lv_label_set_text(lbl, (const char *)txt);
         } else {
-            lv_label_set_text(lbl, ent->size > MAX_TEXT_BYTES
-                ? "Text file larger than 4 KB preview limit."
-                : "(Empty file)");
+            lv_label_set_text(lbl, "(Empty file)");
         }
         free(txt);
     } else {
@@ -601,7 +685,7 @@ static void open_file_preview(const file_entry_t *ent)
     lv_obj_set_style_text_color(l_b, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_obj_center(l_b);
 
-    if (f.kind != ROOT_ASSETS) {
+    if (f.kind != ROOT_ASSETS && !is_protected_user_file()) {
         lv_obj_t *btn_del = lv_button_create(bar);
         lv_obj_set_size(btn_del, 112, 40);
         lv_obj_set_style_radius(btn_del, 14, 0);
@@ -721,6 +805,9 @@ static void render_browser(void)
         return;
     }
     for (int i = 0; i < 3; i++) {
+        if (!f.tab_btns[i]) {
+            continue;
+        }
         bool active = ((int)f.kind == i);
         lv_obj_set_style_bg_color(f.tab_btns[i], lv_color_hex(active ? UI_COLOR_ACCENT : UI_COLOR_TRACK), 0);
         lv_obj_t *lbl = lv_obj_get_child(f.tab_btns[i], 0);
@@ -868,8 +955,9 @@ static void files_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(tabs, 8, 0);
 
+    bool show_assets = dir_has_entries(STORAGE_ASSETS_PATH);
     static const char *const names[] = { "MicroSD", "User", "Assets" };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (show_assets ? 3 : 2); i++) {
         lv_obj_t *btn = lv_button_create(tabs);
         lv_obj_set_height(btn, 36);
         lv_obj_set_flex_grow(btn, 1);
@@ -913,7 +1001,7 @@ static void files_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(f.list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(f.list, 8, 0);
     lv_obj_set_style_pad_hor(f.list, 10, 0);
-    lv_obj_set_style_pad_bottom(f.list, 10, 0);
+    lv_obj_set_style_pad_bottom(f.list, 24, 0);
 
     // Bottom storage strip
     f.strip = lv_obj_create(parent);

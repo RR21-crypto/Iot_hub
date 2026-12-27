@@ -504,6 +504,9 @@ lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const char *e
     lv_obj_add_event_cb(kb, deleted, LV_EVENT_DELETE, k);
     gestures_set_keyboard_open(true);
     lv_obj_add_state(textarea, LV_STATE_FOCUSED);
+    // Start capitalized on an empty multi-line text field (e.g. new note)
+    k->upper = (enter && strcmp(enter, LV_SYMBOL_NEW_LINE) == 0
+                && textarea && lv_textarea_get_text(textarea)[0] == '\0');
     show_page(kb, k, LETTERS);
     return kb;
 }

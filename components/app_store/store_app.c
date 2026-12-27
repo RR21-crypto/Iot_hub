@@ -277,7 +277,7 @@ static void app_toggle_clicked(lv_event_t *e)
     if (store_svc_set_app_hidden(app->name, !hidden) == ESP_OK) {
         char msg[64];
         snprintf(msg, sizeof(msg), "%s %s Home",
-                 app->name, hidden ? "restored to" : "removed from");
+                 app->name, hidden ? "restored to" : "hidden from");
         ui_toast_show(msg);
     }
     schedule_rebuild();
@@ -288,7 +288,7 @@ static void render_apps(void)
     lv_obj_t *hint = lv_label_create(s.list);
     lv_obj_set_width(hint, lv_pct(100));
     lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
-    lv_label_set_text(hint, "Tip: long-press any icon on Home to remove it, or toggle apps here.");
+    lv_label_set_text(hint, "Tip: long-press any icon on Home to hide it, or toggle apps here.");
     lv_obj_set_style_text_font(hint, &ui_font_14, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
 
@@ -301,8 +301,8 @@ static void render_apps(void)
         bool hidden = store_svc_app_hidden(app->name);
         item_card_create(s.list, app->color, app->icon ? app->icon : LV_SYMBOL_FILE,
                          app->name, hidden ? "Hidden from Home" : "Shown on Home",
-                         hidden ? "Restore" : "Remove",
-                         hidden, !hidden,
+                         hidden ? "Restore" : "Hide",
+                         hidden, false,
                          app_toggle_clicked, (void *)(intptr_t)i);
     }
 }
@@ -360,7 +360,7 @@ static void render_editions(void)
 {
     const esp_app_desc_t *desc = esp_app_get_description();
     char cur_sub[80];
-    snprintf(cur_sub, sizeof(cur_sub), "v%s  ·  ECDSA P-256 signed", desc->version);
+    snprintf(cur_sub, sizeof(cur_sub), "v%s  ·  Verified", desc->version);
     item_card_create(s.list, 0x4F8446, LV_SYMBOL_OK, "Anna Hub OS", cur_sub,
                      "Running", false, false, NULL, NULL);
 
@@ -368,7 +368,7 @@ static void render_editions(void)
     for (int i = 0; i < s.edition_count; i++) {
         char sz[24], sub[64];
         fmt_bytes(sz, sizeof(sz), s.editions[i].size_bytes);
-        snprintf(sub, sizeof(sub), "%s  ·  on MicroSD  ·  .aota", sz);
+        snprintf(sub, sizeof(sub), "%s  ·  on MicroSD", sz);
         item_card_create(s.list, 0x3585AD, LV_SYMBOL_DOWNLOAD, s.editions[i].name, sub,
                          edition_busy ? "Busy" : "Install", true, false,
                          edition_install_clicked, (void *)(intptr_t)i);
@@ -381,7 +381,7 @@ static void render_editions(void)
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-        lv_label_set_text(lbl, "Put signed .aota editions in /sdcard/anna/firmware/ to install offline.");
+        lv_label_set_text(lbl, "Put signed updates in anna/firmware on MicroSD to install offline.");
     }
 
     // Browser WiFi OTA info card
@@ -423,6 +423,7 @@ static void render_content(void)
     if (!s.list) {
         return;
     }
+    int32_t saved_y = lv_obj_get_scroll_y(s.list);
     uint32_t sheet_col = motion_scroller_bg_color();
     lv_obj_t *sheet = lv_obj_get_parent(s.list);
     if (sheet) {
@@ -438,6 +439,10 @@ static void render_content(void)
     } else {
         render_editions();
     }
+    if (saved_y > 0) {
+        lv_obj_update_layout(s.list);
+        lv_obj_scroll_to_y(s.list, saved_y, LV_ANIM_OFF);
+    }
     refresh_storage_strip();
 }
 
@@ -448,6 +453,7 @@ static void tab_clicked(lv_event_t *e)
         return;
     }
     s.tab = next;
+    lv_obj_scroll_to_y(s.list, 0, LV_ANIM_OFF);
     ui_sound_beep(1);
     render_content();
 }
@@ -492,7 +498,7 @@ static void store_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(s.list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(s.list, 10, 0);
     lv_obj_set_style_pad_hor(s.list, 10, 0);
-    lv_obj_set_style_pad_bottom(s.list, 10, 0);
+    lv_obj_set_style_pad_bottom(s.list, 24, 0);
 
     // Bottom storage strip
     s.strip = lv_obj_create(parent);

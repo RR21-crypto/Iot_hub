@@ -228,9 +228,13 @@ static void on_hub_event(hub_event_id_t event, int arg)
         break;
     }
     case HUB_EVT_NOTIFY: {
-        char title[28], text[112];
-        if (ota_svc_take_notify(title, sizeof(title), text, sizeof(text))) {
+        char title[28], text[200];
+        bool any = false;
+        while (ota_svc_take_notify(title, sizeof(title), text, sizeof(text))) {
             notif_shade_push(LV_SYMBOL_BELL, title, text, true);
+            any = true;
+        }
+        if (any) {
             ui_sound_beep(1);
         }
         break;

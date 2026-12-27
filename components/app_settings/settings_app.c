@@ -195,15 +195,19 @@ static void password_dialog_open(void)
     lv_textarea_set_one_line(ta_password, true);
     lv_textarea_set_password_mode(ta_password, false);     // easier to type correctly on a small keyboard
     lv_textarea_set_placeholder_text(ta_password, "Password");
+    lv_obj_set_style_bg_color(ta_password, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(ta_password, lv_color_hex(UI_COLOR_TEXT), 0);
 
     lv_obj_t *row = row_create(dialog);
     button_create(row, LV_SYMBOL_CLOSE " Cancel", cancel_clicked);
     button_create(row, LV_SYMBOL_OK " Connect", connect_clicked);
 
     lv_obj_t *kb = ui_keyboard_create(dialog, ta_password, LV_SYMBOL_OK);
-    lv_obj_add_flag(kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, lv_obj_get_style_pad_bottom(dialog, 0));
-    lv_obj_add_event_cb(kb, connect_clicked, LV_EVENT_READY, NULL);
+    if (kb) {
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, lv_obj_get_style_pad_bottom(dialog, 0));
+        lv_obj_add_event_cb(kb, connect_clicked, LV_EVENT_READY, NULL);
+    }
 }
 
 static void confirm_join_open_ap(void *unused)
@@ -650,12 +654,17 @@ static void storage_page(void)
     lv_obj_t *card = ui_card_create(root, "MicroSD");
     sd_status_t sd;
     sd_svc_get_status(&sd);
-    if (sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY) {
-        lv_label_set_text_fmt(info_label_create(card), "%u of %u MB free (%u kHz)",
-                              (unsigned)(sd.free_bytes / (1024 * 1024)), (unsigned)(sd.total_bytes / (1024 * 1024)),
-                              (unsigned)sd.freq_khz);
+    if ((sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY) && sd.total_bytes > 0) {
+        unsigned free_x10 = (unsigned)(sd.free_bytes * 10 >> 30);
+        unsigned total_x10 = (unsigned)(sd.total_bytes * 10 >> 30);
+        lv_label_set_text_fmt(info_label_create(card), "%u.%u GB free of %u.%u GB",
+                              free_x10 / 10, free_x10 % 10, total_x10 / 10, total_x10 % 10);
     } else {
-        lv_label_set_text(info_label_create(card), sd_state_name(sd.state));
+        const char *st = sd.state == SD_STATE_NO_CARD ? "No card inserted"
+                       : sd.state == SD_STATE_EJECTED ? "Card can be removed"
+                       : sd.state == SD_STATE_ERROR   ? "Card could not be read"
+                                                      : "Card not ready";
+        lv_label_set_text(info_label_create(card), st);
     }
 }
 
@@ -681,7 +690,7 @@ static void system_page(void)
                           esp_app_get_description()->version, esp_get_idf_version());
     lbl_memory = info_label_create(sys);
     lbl_uptime = info_label_create(sys);
-    lv_label_set_text_fmt(info_label_create(sys), "Crash dump: %s", storage_has_coredump() ? "stored" : "none");
+    lv_label_set_text_fmt(info_label_create(sys), "Error log: %s", storage_has_coredump() ? "saved" : "none");
 
     // Live I2C scan: shows what answers on the bus right now
     lv_obj_t *i2c = ui_card_create(root, "I2C devices");

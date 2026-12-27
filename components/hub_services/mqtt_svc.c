@@ -8,7 +8,9 @@
 #include <sys/lock.h>
 #include "cJSON.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "mqtt_client.h"
 #include "nvs.h"
@@ -41,9 +43,20 @@ static char broker_uri[MQTT_URI_LEN];
 static char broker_user[MQTT_CRED_LEN];
 static char broker_pass[MQTT_CRED_LEN];
 
-static watched_t watched[MQTT_MAX_TOPICS];
+static watched_t *watched;              // PSRAM-allocated table
 static int watched_count;
 static mqtt_pc_stats_t pc_stats;
+static int64_t pc_stats_us;
+
+#define PC_STATS_STALE_US   (30LL * 1000000)
+
+static bool ensure_watched(void)
+{
+    if (!watched) {
+        watched = heap_caps_calloc(MQTT_MAX_TOPICS, sizeof(watched_t), MALLOC_CAP_SPIRAM);
+    }
+    return watched != NULL;
+}
 
 static void record_pc_stats(int cpu, int ram, int temp)
 {
@@ -55,6 +68,7 @@ static void record_pc_stats(int cpu, int ram, int temp)
     pc_stats.cpu = cpu;
     pc_stats.ram = ram;
     pc_stats.temp = temp;
+    pc_stats_us = esp_timer_get_time();
     if (pc_stats.hist_count < MQTT_CPU_HIST_LEN) {
         pc_stats.cpu_hist[pc_stats.hist_count++] = (uint8_t)cpu;
     } else {
@@ -98,7 +112,7 @@ static void handle_message(const char *topic, int topic_len, const char *data, i
 
     bool matched = false;
     portENTER_CRITICAL(&lock);
-    for (int i = 0; i < watched_count; i++) {
+    for (int i = 0; watched && i < watched_count; i++) {
         if (strcmp(watched[i].topic, tbuf) == 0) {
             strlcpy(watched[i].value, dbuf, sizeof(watched[i].value));
             watched[i].has_value = true;
@@ -115,17 +129,23 @@ static void handle_message(const char *topic, int topic_len, const char *data, i
 static void subscribe_all(esp_mqtt_client_handle_t c)
 {
     esp_mqtt_client_subscribe_single(c, MQTT_PC_STATS_TOPIC, 0);
-    char topics[MQTT_MAX_TOPICS][MQTT_TOPIC_LEN];
-    int count;
+    char (*topics)[MQTT_TOPIC_LEN] = heap_caps_malloc(MQTT_MAX_TOPICS * MQTT_TOPIC_LEN, MALLOC_CAP_SPIRAM);
+    if (!topics) {
+        return;
+    }
+    int count = 0;
     portENTER_CRITICAL(&lock);
-    count = watched_count;
-    for (int i = 0; i < count; i++) {
-        strlcpy(topics[i], watched[i].topic, sizeof(topics[i]));
+    if (watched) {
+        count = watched_count;
+        for (int i = 0; i < count; i++) {
+            strlcpy(topics[i], watched[i].topic, MQTT_TOPIC_LEN);
+        }
     }
     portEXIT_CRITICAL(&lock);
     for (int i = 0; i < count; i++) {
         esp_mqtt_client_subscribe_single(c, topics[i], 0);
     }
+    free(topics);
 }
 
 static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_id, void *event_data)
@@ -319,9 +339,16 @@ esp_err_t mqtt_svc_set_enabled(bool en)
     return err;
 }
 
+void mqtt_svc_clear_topics(void)
+{
+    portENTER_CRITICAL(&lock);
+    watched_count = 0;
+    portEXIT_CRITICAL(&lock);
+}
+
 void mqtt_svc_watch_topic(const char *topic)
 {
-    if (!topic || !topic[0]) {
+    if (!topic || !topic[0] || !ensure_watched()) {
         return;
     }
     bool added = false;
@@ -340,8 +367,12 @@ void mqtt_svc_watch_topic(const char *topic)
         added = true;
     }
     portEXIT_CRITICAL(&lock);
-    if (added && client && connected) {
-        esp_mqtt_client_subscribe_single(client, topic, 0);
+    if (added) {
+        _lock_acquire(&api_lock);
+        if (client && connected) {
+            esp_mqtt_client_subscribe_single(client, topic, 0);
+        }
+        _lock_release(&api_lock);
     }
 }
 
@@ -349,7 +380,7 @@ bool mqtt_svc_get_topic_state(const char *topic, char *buf, size_t len)
 {
     bool ok = false;
     portENTER_CRITICAL(&lock);
-    for (int i = 0; i < watched_count; i++) {
+    for (int i = 0; watched && i < watched_count; i++) {
         if (strcmp(watched[i].topic, topic) == 0 && watched[i].has_value) {
             strlcpy(buf, watched[i].value, len);
             ok = true;
@@ -379,7 +410,11 @@ void mqtt_svc_get_pc_stats(mqtt_pc_stats_t *out)
 {
     portENTER_CRITICAL(&lock);
     *out = pc_stats;
+    int64_t age = esp_timer_get_time() - pc_stats_us;
     portEXIT_CRITICAL(&lock);
+    if (out->valid && age > PC_STATS_STALE_US) {
+        out->valid = false;
+    }
 }
 
 /* ---------- console ---------- */
