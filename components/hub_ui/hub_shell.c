@@ -55,9 +55,20 @@ static lv_obj_t *create_app_screen(const char *title, bool fullscreen, lv_obj_t 
     return scr;
 }
 
+void hub_shell_close_overlays(void)
+{
+    recents_close();
+    quick_panel_close();
+    notif_shade_close();
+}
+
 static void switch_begin(bool opening)
 {
-    if (!opening) {
+    if (opening) {
+        if (recents_is_open() || quick_panel_is_open() || notif_shade_is_open()) {
+            hub_shell_close_overlays();
+        }
+    } else {
         gestures_set_game_mode(false);
         recents_capture();
     }

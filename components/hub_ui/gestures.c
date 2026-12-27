@@ -12,8 +12,9 @@
 
 #define POLL_MS         16
 #define EDGE_TOP        44          // where a swipe has to start
-#define EDGE_BOTTOM     44          // generous thumb zone above the bottom bezel
+#define EDGE_BOTTOM     28          // compact bottom edge so list bottoms scroll cleanly
 #define EDGE_SIDE       24
+#define DRAG_CANCEL_PX  16          // drag past this cancels accidental button/tile clicks
 #define DIST_VERTICAL   32          // how far it has to go
 #define DIST_HOME_SWIPE 40          // horizontal thumb swipe between Home pages
 #define DIST_BACK       60
@@ -21,7 +22,7 @@
 #define HOLD_MS         220         // finger rests this long after swiping up: recent apps
 #define HOLD_MOVE       18          // tolerates natural thumb jitter while holding still
 
-typedef enum { EDGE_NONE, TOP, BOTTOM, LEFT, RIGHT, HOME_SWIPE } edge_t;
+typedef enum { EDGE_NONE, TOP, BOTTOM, LEFT, RIGHT, HOME_SWIPE, PANEL_SWIPE } edge_t;
 
 static lv_indev_t *touch;
 static lv_timer_t *timer;           // runs only while a finger that started at an edge is down
@@ -35,6 +36,8 @@ static bool game_mode;              // fullscreen game: narrow center bottom swi
 static int kb_count;                // > 0 while an on-screen keyboard is open
 static uint32_t gesture_seq;        // increments whenever a gesture takes over touch input
 static lv_point_t prev;             // previous poll point for jump detection
+static lv_point_t drag_origin;      // press origin for global drag-cancels-click guard
+static bool drag_cancelled;
 static lv_point_t rest;             // where the finger rests, and since when
 static uint32_t rest_since;
 
@@ -118,6 +121,8 @@ static void back_swipe(int dist, int y)
 static void go_home(void)
 {
     recents_close();
+    launcher_close_menu();
+    launcher_edit_end();
     if (app_sm_get_state() == APP_STATE_APP) {
         app_sm_request_close();
     }
@@ -129,13 +134,19 @@ static void poll(lv_timer_t *t)
         bool back = (edge == LEFT || edge == RIGHT) && back_ready;
         bool home = edge == BOTTOM && up_ready;
         finish();
-        if (back && notif_shade_is_open()) {
+        if (back && quick_panel_is_open()) {
+            quick_panel_back();
+        } else if (back && notif_shade_is_open()) {
             notif_shade_close();
         } else if (back && recents_is_open()) {
             recents_close();
+        } else if (back && app_sm_get_state() == APP_STATE_HOME && launcher_has_overlay()) {
+            launcher_close_menu();
+            launcher_edit_end();
         } else if (back) {
             app_sm_request_back();
         } else if (home) {
+            lv_refr_now(NULL);      // erase the Home pill before capturing the app snapshot
             go_home();
         }
         return;
@@ -207,7 +218,17 @@ static void poll(lv_timer_t *t)
                 launcher_set_page(pg - 1);
             }
         } else if (abs(dy) > 36 && abs(dy) > abs(dx)) {
+            claim_touch();          // vertical drag on Home must not open an icon
             finish();
+        }
+        break;
+    case PANEL_SWIPE:
+        if (!quick_panel_is_open()) {
+            finish();
+        } else if (lv_indev_get_scroll_obj(touch) == NULL && -dy > DIST_VERTICAL && -dy > abs(dx)) {
+            claim_touch();
+            finish();
+            quick_panel_back();
         }
         break;
     default:
@@ -221,16 +242,77 @@ static void poll(lv_timer_t *t)
     prev = p;
 }
 
+static bool widget_keeps_drag(lv_obj_t *obj, int dx, int dy)
+{
+    if (!obj) {
+        return true;
+    }
+    if (lv_obj_check_type(obj, &lv_slider_class)
+            || lv_obj_check_type(obj, &lv_roller_class)
+            || lv_obj_check_type(obj, &lv_switch_class)
+            || lv_obj_check_type(obj, &lv_textarea_class)
+            || lv_obj_check_type(obj, &lv_buttonmatrix_class)
+            || lv_obj_has_flag(obj, UI_FLAG_ALLOW_DRAG)) {
+        return true;
+    }
+    // Let scrollable ancestors start scrolling before cancelling (LVGL runs scroll_handler after PRESSING)
+    bool ver = LV_ABS(dy) >= LV_ABS(dx);
+    for (lv_obj_t *o = obj; o; o = lv_obj_get_parent(o)) {
+        if (lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE)) {
+            lv_dir_t dir = lv_obj_get_scroll_dir(o);
+            if ((ver && (dir & LV_DIR_VER)) || (!ver && (dir & LV_DIR_HOR))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void pointer_pressing(lv_event_t *e)
+{
+    (void)e;
+    if (drag_cancelled) {
+        return;
+    }
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev || lv_indev_get_scroll_obj(indev) != NULL) {
+        return;
+    }
+    if (recents_is_open() || launcher_is_editing()) {
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    int dx = p.x - drag_origin.x, dy = p.y - drag_origin.y;
+    if (LV_ABS(dx) <= DRAG_CANCEL_PX && LV_ABS(dy) <= DRAG_CANCEL_PX) {
+        return;
+    }
+    lv_obj_t *act = lv_indev_get_active_obj();
+    if (widget_keeps_drag(act, dx, dy)) {
+        return;
+    }
+    drag_cancelled = true;
+    lv_indev_wait_release(indev);
+}
+
 static void pressed(lv_event_t *e)
 {
+    lv_indev_t *indev = lv_indev_active();
+    lv_point_t pt;
+    lv_indev_get_point(indev, &pt);
+    drag_origin = pt;
+    drag_cancelled = false;
+
     if (edge != EDGE_NONE) {
         return;                     // another finger or input device is already on it
     }
-    touch = lv_indev_active();
-    lv_indev_get_point(touch, &start);
+    touch = indev;
+    start = pt;
     prev = start;
     bool panel = quick_panel_is_open() || notif_shade_is_open();
-    bool app = app_sm_get_state() == APP_STATE_APP || recents_is_open() || notif_shade_is_open();
+    bool can_back = app_sm_get_state() == APP_STATE_APP || recents_is_open()
+                 || notif_shade_is_open() || quick_panel_is_open()
+                 || (app_sm_get_state() == APP_STATE_HOME && launcher_has_overlay());
     bool in_game = game_mode && app_sm_get_state() == APP_STATE_APP && !panel && !recents_is_open();
     bool narrow_bottom = (in_game || (kb_count > 0 && !panel && !recents_is_open()));
     bool hit_bottom = hit_bottom_zone(&start, narrow_bottom);
@@ -238,11 +320,13 @@ static void pressed(lv_event_t *e)
         edge = TOP;
     } else if (hit_bottom) {
         edge = BOTTOM;
-    } else if (start.x < EDGE_SIDE && app && !quick_panel_is_open() && !in_game) {
+    } else if (start.x < EDGE_SIDE && can_back && !in_game) {
         edge = LEFT;
-    } else if (start.x >= UI_SCREEN_W - EDGE_SIDE && app && !quick_panel_is_open() && !in_game) {
+    } else if (start.x >= UI_SCREEN_W - EDGE_SIDE && can_back && !in_game) {
         edge = RIGHT;
-    } else if (!app && !panel && launcher_can_swipe()) {
+    } else if (quick_panel_is_open()) {
+        edge = PANEL_SWIPE;
+    } else if (!can_back && !panel && launcher_can_swipe()) {
         edge = HOME_SWIPE;
     } else {
         return;
@@ -261,6 +345,7 @@ void gestures_watch(lv_indev_t *indev)
 {
     if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
         lv_indev_add_event_cb(indev, pressed, LV_EVENT_PRESSED, NULL);
+        lv_indev_add_event_cb(indev, pointer_pressing, LV_EVENT_PRESSING, NULL);
     }
 }
 

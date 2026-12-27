@@ -27,3 +27,5 @@ void island_message(const char *icon, const char *text);
 void island_hold(const char *icon, const char *text);
 
 void island_apply_theme(void);
+
+bool island_is_open(void);

@@ -28,6 +28,14 @@ int launcher_current_page(void);
 
 bool launcher_can_swipe(void);
 
+bool launcher_is_editing(void);
+
+bool launcher_has_overlay(void);
+
+void launcher_close_menu(void);
+
+void launcher_edit_end(void);
+
 void launcher_set_page(int page);
 
 void launcher_apply_theme(void);

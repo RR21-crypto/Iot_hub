@@ -101,6 +101,11 @@ void island_apply_theme(void)
     style_pill();
 }
 
+bool island_is_open(void)
+{
+    return is_open;
+}
+
 static void show(const char *icon, const char *text)
 {
     const int max_text = MAX_W - PAD_LEFT - PAD_RIGHT;

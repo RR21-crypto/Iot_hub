@@ -13,6 +13,8 @@ void quick_panel_open(void);
 
 void quick_panel_close(void);
 
+void quick_panel_back(void);
+
 bool quick_panel_is_open(void);
 
 /**

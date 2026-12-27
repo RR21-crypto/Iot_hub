@@ -517,6 +517,7 @@ static void view_open(lv_event_t *e)
     lv_obj_set_style_bg_opa(g.view, LV_OPA_COVER, 0);
     lv_obj_remove_flag(g.view, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(g.view, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(g.view, UI_FLAG_ALLOW_DRAG);
     lv_obj_add_event_cb(g.view, view_swipe_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(g.view, view_swipe_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(g.view, view_swipe_event, LV_EVENT_RELEASED, NULL);

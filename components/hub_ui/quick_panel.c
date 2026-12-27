@@ -17,6 +17,7 @@
 #include "ui/ridge.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
+#include "ui/hub_shell.h"
 #include "ui/notif_shade.h"
 #include "ui/quick_panel.h"
 
@@ -195,6 +196,15 @@ void quick_panel_close(void)
     curtain(0);
 }
 
+void quick_panel_back(void)
+{
+    if (sheet) {
+        sheet_close();
+    } else {
+        quick_panel_close();
+    }
+}
+
 bool quick_panel_is_open(void)
 {
     return is_open;
@@ -218,7 +228,7 @@ static void panel_gesture(lv_event_t *e)
 static void open_settings_topic(const char *topic)
 {
     ui_settings_request_page(topic);
-    quick_panel_close();
+    hub_shell_close_overlays();
     for (size_t i = 0; i < app_registry_count(); i++) {
         if (lv_strcmp(app_registry_get(i)->name, "Settings") == 0) {
             if (app_sm_get_state() == APP_STATE_APP) {
@@ -736,7 +746,7 @@ static void plate_create(int id, lv_event_cb_t tap_cb, bool has_long_press)
     lv_obj_set_style_radius(obj, r->radius, 0);
     lv_obj_set_style_bg_color(obj, lv_color_hex(UI_COLOR_SURFACE), 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);      // until the picture is there
-    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
     if (tap_cb || has_long_press) {
         lv_obj_set_style_bg_color(obj, lv_color_white(), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(obj, LV_OPA_30, LV_STATE_PRESSED);

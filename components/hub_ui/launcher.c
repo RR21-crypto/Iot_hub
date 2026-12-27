@@ -858,7 +858,27 @@ int launcher_current_page(void)
 
 bool launcher_can_swipe(void)
 {
-    return screen != NULL && pages_total > 1 && menu_backdrop == NULL && !edit_mode;
+    return screen != NULL && menu_backdrop == NULL && !edit_mode;
+}
+
+bool launcher_is_editing(void)
+{
+    return edit_mode;
+}
+
+bool launcher_has_overlay(void)
+{
+    return menu_backdrop != NULL || edit_mode;
+}
+
+void launcher_close_menu(void)
+{
+    menu_close();
+}
+
+void launcher_edit_end(void)
+{
+    edit_exit();
 }
 
 void launcher_set_page(int pg)

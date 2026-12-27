@@ -12,6 +12,7 @@
 #define UI_STATUSBAR_H      32      // always on top (lv_layer_top)
 #define UI_TITLEBAR_H       48
 #define UI_CONTENT_H        (UI_SCREEN_H - UI_STATUSBAR_H - UI_TITLEBAR_H)
+#define UI_FLAG_ALLOW_DRAG  LV_OBJ_FLAG_USER_4  // opt-out of global drag-cancels-click guard
 
 typedef struct {
     uint32_t bg;            // dialogs and full pages
