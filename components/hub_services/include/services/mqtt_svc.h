@@ -14,7 +14,7 @@
 #define MQTT_CRED_LEN       40
 #define MQTT_TOPIC_LEN      64
 #define MQTT_VALUE_LEN      32
-#define MQTT_MAX_TOPICS     16
+#define MQTT_MAX_TOPICS     36
 #define MQTT_CPU_HIST_LEN   12
 
 #define MQTT_PC_STATS_TOPIC "anna/pc/stats"
@@ -47,6 +47,11 @@ esp_err_t mqtt_svc_set_enabled(bool enabled);
  * @brief Register a state topic to subscribe to and track (idempotent)
  */
 void mqtt_svc_watch_topic(const char *topic);
+
+/**
+ * @brief Clear watched topics before re-registering current profiles
+ */
+void mqtt_svc_clear_topics(void);
 
 /**
  * @brief Read last received payload for a watched topic (returns false if none yet)

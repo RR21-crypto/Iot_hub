@@ -12,6 +12,7 @@
 #define UI_STATUSBAR_H      32      // always on top (lv_layer_top)
 #define UI_TITLEBAR_H       48
 #define UI_CONTENT_H        (UI_SCREEN_H - UI_STATUSBAR_H - UI_TITLEBAR_H)
+#define UI_FLAG_ALLOW_DRAG  LV_OBJ_FLAG_USER_4  // opt-out of global drag-cancels-click guard
 
 typedef struct {
     uint32_t bg;            // dialogs and full pages
@@ -172,3 +173,20 @@ lv_obj_t *ui_card_create(lv_obj_t *parent, const char *title);
  * @brief Opaque rounded card for fast-scrolling sheets; non-clickable so drags scroll cleanly
  */
 lv_obj_t *ui_solid_card_create(lv_obj_t *parent, const char *title);
+
+/**
+ * @brief Set text and max length safely without O(N^2) per-character relayout
+ */
+void ui_textarea_set(lv_obj_t *ta, const char *text, uint32_t max_len);
+
+typedef void (*ui_confirm_cb_t)(void *user_data);
+
+/**
+ * @brief Modal confirmation dialog over the screen. Action button is red when `danger` is true.
+ */
+lv_obj_t *ui_confirm(const char *title, const char *text, const char *action,
+                     bool danger, ui_confirm_cb_t on_confirm, void *user_data);
+
+void ui_confirm_close(void);
+
+bool ui_confirm_is_open(void);

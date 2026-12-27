@@ -13,3 +13,8 @@
  * Call without the display lock, after the display has started.
  */
 esp_err_t hub_shell_start(void);
+
+/**
+ * @brief Close Recents, Control Center, and Notification Shade. Call with display lock held.
+ */
+void hub_shell_close_overlays(void);

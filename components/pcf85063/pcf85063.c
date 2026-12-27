@@ -87,13 +87,21 @@ esp_err_t pcf85063_get_time(pcf85063_handle_t rtc, struct tm *time)
     uint8_t r[7];
     ESP_RETURN_ON_ERROR(read_regs(rtc, PCF85063_REG_SECONDS, r, sizeof(r)), TAG, "read time failed");
 
+    int mon = bcd_to_dec(r[5] & 0x1F);
+    if (mon < 1 || mon > 12) {
+        mon = 1;
+    }
+    int mday = bcd_to_dec(r[3] & 0x3F);
+    if (mday < 1 || mday > 31) {
+        mday = 1;
+    }
     *time = (struct tm) {
         .tm_sec  = bcd_to_dec(r[0] & 0x7F),
         .tm_min  = bcd_to_dec(r[1] & 0x7F),
         .tm_hour = bcd_to_dec(r[2] & 0x3F),
-        .tm_mday = bcd_to_dec(r[3] & 0x3F),
+        .tm_mday = mday,
         .tm_wday = r[4] & 0x07,
-        .tm_mon  = bcd_to_dec(r[5] & 0x1F) - 1,
+        .tm_mon  = mon - 1,
         .tm_year = bcd_to_dec(r[6]) + 100,      // struct tm counts from 1900, chip from 2000
     };
     return ESP_OK;

@@ -438,13 +438,13 @@ static void apply_drop(int x, int y)
                 int target_app = grid_apps[dst];
                 int existing = find_in_dock(target_app);
                 if (existing >= 0) {
-                    int tmp = dock_apps[existing];
-                    dock_apps[existing] = dock_apps[drag_src_slot];
-                    dock_apps[drag_src_slot] = tmp;
+                    if (existing != drag_src_slot) {
+                        ui_toast_show("Already in Dock");
+                    }
                 } else {
                     dock_apps[drag_src_slot] = target_app;
+                    changed = true;
                 }
-                changed = true;
             }
         }
     }
@@ -575,7 +575,7 @@ static void menu_remove_clicked(lv_event_t *e)
     const app_desc_t *app = app_registry_get((size_t)index);
     char msg[64] = { 0 };
     if (app) {
-        snprintf(msg, sizeof(msg), "Removed %s (restore in Store)", app->name);
+        snprintf(msg, sizeof(msg), "Hidden %s (restore in Store)", app->name);
     }
     menu_close();
     if (app && store_svc_set_app_hidden(app->name, true) == ESP_OK) {
@@ -632,7 +632,7 @@ static void icon_long_pressed(lv_event_t *e)
     lv_obj_set_style_text_font(hint, &ui_font_14, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
     lv_label_set_text(hint, can_hide
-        ? "Rearrange Home & Dock, or remove this app (restorable in Store)."
+        ? "Rearrange Home & Dock, or hide this app (restore in Store)."
         : "System app — always kept on Home.");
 
     // Row 1: Edit Layout (Drag & Drop) + Pin/Unpin Dock
@@ -683,12 +683,12 @@ static void icon_long_pressed(lv_event_t *e)
         lv_obj_set_flex_grow(btn_rm, 1);
         lv_obj_set_style_radius(btn_rm, 14, 0);
         lv_obj_set_style_shadow_width(btn_rm, 0, 0);
-        lv_obj_set_style_bg_color(btn_rm, lv_color_hex(0xB8463C), 0);
+        lv_obj_set_style_bg_color(btn_rm, lv_color_hex(UI_COLOR_TRACK), 0);
         lv_obj_add_event_cb(btn_rm, menu_remove_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)index);
         lv_obj_t *l_rm = lv_label_create(btn_rm);
-        lv_label_set_text(l_rm, LV_SYMBOL_TRASH " Remove");
+        lv_label_set_text(l_rm, LV_SYMBOL_EYE_CLOSE " Hide");
         lv_obj_set_style_text_font(l_rm, &ui_font_14, 0);
-        lv_obj_set_style_text_color(l_rm, lv_color_white(), 0);
+        lv_obj_set_style_text_color(l_rm, lv_color_hex(UI_COLOR_TEXT), 0);
         lv_obj_center(l_rm);
     }
 
@@ -858,7 +858,27 @@ int launcher_current_page(void)
 
 bool launcher_can_swipe(void)
 {
-    return screen != NULL && pages_total > 1 && menu_backdrop == NULL && !edit_mode;
+    return screen != NULL && menu_backdrop == NULL && !edit_mode;
+}
+
+bool launcher_is_editing(void)
+{
+    return edit_mode;
+}
+
+bool launcher_has_overlay(void)
+{
+    return menu_backdrop != NULL || edit_mode;
+}
+
+void launcher_close_menu(void)
+{
+    menu_close();
+}
+
+void launcher_edit_end(void)
+{
+    edit_exit();
 }
 
 void launcher_set_page(int pg)
@@ -896,11 +916,23 @@ void launcher_reload(void)
     if (!screen) {
         return;
     }
+    int prev_grid[MAX_GRID_APPS];
+    int prev_dock[DOCK_MAX];
+    int prev_gc = grid_count;
+    int prev_dc = dock_count;
+    memcpy(prev_grid, grid_apps, sizeof(prev_grid));
+    memcpy(prev_dock, dock_apps, sizeof(prev_dock));
+
     menu_close();
     edit_exit();
     collect_apps();
     if (current_page >= pages_total) {
         current_page = pages_total - 1;
+    }
+    if (grid_count == prev_gc && dock_count == prev_dc
+            && memcmp(prev_grid, grid_apps, (size_t)grid_count * sizeof(int)) == 0
+            && memcmp(prev_dock, dock_apps, (size_t)dock_count * sizeof(int)) == 0) {
+        return;     // Home layout did not change; skip expensive Ridge rebake
     }
     invalidate_walls_and_rebake();
 }

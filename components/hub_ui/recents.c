@@ -15,7 +15,10 @@
 #include "esp_lcd_panel_rgb.h"
 #include "app_registry.h"
 #include "app_sm.h"
+#include "ui/island.h"
 #include "ui/motion.h"
+#include "ui/notif_shade.h"
+#include "ui/quick_panel.h"
 #include "ui/recents.h"
 #include "ui/ui_common.h"
 
@@ -121,6 +124,20 @@ void recents_capture(void)
 {
     const app_desc_t *app = app_sm_active_app();
     if (!app || page) {
+        return;
+    }
+    // Never snapshot an overlay (Control Center, Notification Shade, open Island, or confirm dialog)
+    if (quick_panel_is_open() || notif_shade_is_open() || island_is_open() || ui_confirm_is_open()) {
+        for (int i = 0; i < MAX_CARDS; i++) {
+            if (cards[i].app == app) {
+                if (i > 0) {
+                    card_t keep = cards[i];
+                    memmove(&cards[1], &cards[0], (size_t)i * sizeof(card_t));
+                    cards[0] = keep;
+                }
+                return;
+            }
+        }
         return;
     }
     uint16_t *px = NULL;

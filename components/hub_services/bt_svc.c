@@ -45,6 +45,11 @@ static const ble_uuid128_t msg_uuid  = ANNA_UUID(0x03);
 #define BLE_MIN_DMA_FREE        (46 * 1024)     // stack takes ~38.6 KB + working room
 #define HID_APPEARANCE_KEYBOARD 0x03C1
 #define HID_RELEASE_US          30000           // 30 ms key hold before automatic release
+#define FAIL_MAX_PEERS          4
+#define FAIL_WINDOW_US          (60LL * 1000000LL)
+#define FAIL_LIMIT              3
+#define FAIL_BLOCK_US           (5LL * 60LL * 1000000LL)
+#define BONDED_ADV_MS           5000            // prioritize good bonded peers for 5 s after disconnect
 
 #define UUID_SVC_DEV_INFO       0x180A
 #define UUID_CHR_PNP_ID         0x2A50
@@ -109,15 +114,28 @@ static const uint8_t hid_info[4]    = { 0x11, 0x01, 0x00, 0x03 }; // HID v1.11, 
 static const uint8_t ref_kb[2]      = { 0x01, 0x01 };             // Report ID 1, Input
 static const uint8_t ref_media[2]   = { 0x02, 0x01 };             // Report ID 2, Input
 
+typedef struct {
+    ble_addr_t addr;
+    int fails;
+    int64_t last_us;
+    int64_t blocked_until_us;
+} fail_entry_t;
+
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static bt_svc_status_t status;          // guarded by lock
 static char message[BT_SVC_MESSAGE_LEN + 1];
+static char alert_msg[128];             // guarded by lock
 static bool stack_started;
 static bool stack_broken;               // could not be freed: only a restart helps
 static _lock_t api_lock;                // one bt_svc_set_enabled() at a time
 static bool synced;                     // host and controller are ready
 static uint8_t own_addr_type;
 static uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static bool link_encrypted;
+static fail_entry_t fail_tbl[FAIL_MAX_PEERS];
+static bool prefer_bonded;
+static int64_t pairing_until_us;
+static esp_timer_handle_t pairing_timer;
 
 static uint8_t hid_proto_mode = 1;      // 1 = Report Protocol
 static uint8_t kb_report[8];
@@ -126,8 +144,8 @@ static uint16_t hid_kb_handle;
 static uint16_t hid_media_handle;
 static bool hid_kb_sub;
 static bool hid_media_sub;
-static esp_timer_handle_t release_timer;
-static bool release_is_media;
+static esp_timer_handle_t kb_release_timer;
+static esp_timer_handle_t media_release_timer;
 
 static void advertise(void);
 
@@ -147,22 +165,24 @@ static esp_err_t notify_report(uint16_t val_handle, const uint8_t *data, size_t 
     return rc == 0 ? ESP_OK : ESP_FAIL;
 }
 
-static void release_cb(void *arg)
+static void kb_release_cb(void *arg)
 {
+    (void)arg;
     uint8_t zero[8] = { 0 };
     portENTER_CRITICAL(&lock);
-    bool is_media = release_is_media;
-    if (is_media) {
-        memset(media_report, 0, sizeof(media_report));
-    } else {
-        memset(kb_report, 0, sizeof(kb_report));
-    }
+    memset(kb_report, 0, sizeof(kb_report));
     portEXIT_CRITICAL(&lock);
-    if (is_media) {
-        notify_report(hid_media_handle, zero, sizeof(media_report));
-    } else {
-        notify_report(hid_kb_handle, zero, sizeof(kb_report));
-    }
+    notify_report(hid_kb_handle, zero, sizeof(kb_report));
+}
+
+static void media_release_cb(void *arg)
+{
+    (void)arg;
+    uint8_t zero[2] = { 0 };
+    portENTER_CRITICAL(&lock);
+    memset(media_report, 0, sizeof(media_report));
+    portEXIT_CRITICAL(&lock);
+    notify_report(hid_media_handle, zero, sizeof(media_report));
 }
 
 /* ---------- GATT ---------- */
@@ -314,7 +334,7 @@ static const struct ble_gatt_svc_def gatt_services[] = {
             {
                 .uuid = &msg_uuid.u,
                 .access_cb = anna_chr_access,
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
                 .descriptors = (struct ble_gatt_dsc_def[]) {
                     { .uuid = BLE_UUID16_DECLARE(UUID_DSC_USER_DESC), .att_flags = BLE_ATT_F_READ,
                       .access_cb = desc_access, .arg = "Message (text shown on screen)" },
@@ -329,11 +349,126 @@ static const struct ble_gatt_svc_def gatt_services[] = {
 
 /* ---------- GAP ---------- */
 
+static bool addr_eq(const ble_addr_t *a, const ble_addr_t *b)
+{
+    return a->type == b->type && memcmp(a->val, b->val, 6) == 0;
+}
+
+static bool pairing_is_open(void)
+{
+    return pairing_until_us > 0 && esp_timer_get_time() < pairing_until_us;
+}
+
+static fail_entry_t *fail_find(const ble_addr_t *addr, bool create)
+{
+    int empty = -1, oldest = 0;
+    for (int i = 0; i < FAIL_MAX_PEERS; i++) {
+        if (fail_tbl[i].last_us != 0 && addr_eq(&fail_tbl[i].addr, addr)) {
+            return &fail_tbl[i];
+        }
+        if (fail_tbl[i].last_us == 0 && empty < 0) {
+            empty = i;
+        }
+        if (fail_tbl[i].last_us < fail_tbl[oldest].last_us) {
+            oldest = i;
+        }
+    }
+    if (!create) {
+        return NULL;
+    }
+    int slot = empty >= 0 ? empty : oldest;
+    memset(&fail_tbl[slot], 0, sizeof(fail_tbl[slot]));
+    fail_tbl[slot].addr = *addr;
+    return &fail_tbl[slot];
+}
+
+static void fail_clear(const ble_addr_t *addr)
+{
+    fail_entry_t *e = fail_find(addr, false);
+    if (e) {
+        memset(e, 0, sizeof(*e));
+    }
+}
+
+static bool peer_is_blocked(const ble_addr_t *addr)
+{
+    fail_entry_t *e = fail_find(addr, false);
+    return e && e->blocked_until_us > 0 && esp_timer_get_time() < e->blocked_until_us;
+}
+
+static int get_good_bonds(ble_addr_t *out, int max)
+{
+    ble_addr_t all[8];
+    int num = 0;
+    if (ble_store_util_bonded_peers(all, &num, 8) != 0) {
+        return 0;
+    }
+    int good = 0;
+    for (int i = 0; i < num && good < max; i++) {
+        if (!peer_is_blocked(&all[i])) {
+            out[good++] = all[i];
+        }
+    }
+    return good;
+}
+
+static bool peer_is_bonded(const ble_addr_t *addr, int *total_bonds)
+{
+    ble_addr_t all[8];
+    int num = 0;
+    if (ble_store_util_bonded_peers(all, &num, 8) != 0) {
+        if (total_bonds) {
+            *total_bonds = 0;
+        }
+        return false;
+    }
+    if (total_bonds) {
+        *total_bonds = num;
+    }
+    for (int i = 0; i < num; i++) {
+        if (addr_eq(&all[i], addr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void set_alert(const char *text)
+{
+    portENTER_CRITICAL(&lock);
+    strlcpy(alert_msg, text, sizeof(alert_msg));
+    portEXIT_CRITICAL(&lock);
+}
+
+// A device that still has an old pairing (removed here) tries again and again: tell the user how to fix it, once
+static void note_rejected(const ble_addr_t *addr)
+{
+    static bool told;
+    static ble_addr_t last;
+    static int64_t first_us;
+    static int tries;
+    int64_t now = esp_timer_get_time();
+    if (told) {
+        return;
+    }
+    if (tries == 0 || !addr_eq(&last, addr) || now - first_us > FAIL_WINDOW_US) {
+        last = *addr;
+        first_us = now;
+        tries = 0;
+    }
+    if (++tries >= FAIL_LIMIT) {
+        told = true;
+        set_alert("A device with an old pairing keeps trying. Remove 'Anna Hub' on it, then pair again in Settings > Bluetooth.");
+        hub_events_post(HUB_EVT_BT_CHANGED, 0);
+    }
+}
+
 static void update_status(bool connected, const ble_addr_t *peer)
 {
     portENTER_CRITICAL(&lock);
     status.connected = connected;
     status.hid_ready = connected && (hid_kb_sub || hid_media_sub);
+    status.pairing = pairing_is_open();
     if (connected && peer) {
         snprintf(status.peer, sizeof(status.peer), "%02X:%02X:%02X:%02X:%02X:%02X",
                  peer->val[5], peer->val[4], peer->val[3], peer->val[2], peer->val[1], peer->val[0]);
@@ -344,6 +479,16 @@ static void update_status(bool connected, const ble_addr_t *peer)
     hub_events_post(HUB_EVT_BT_CHANGED, connected);
 }
 
+static void pairing_expired_cb(void *arg)
+{
+    (void)arg;
+    pairing_until_us = 0;
+    portENTER_CRITICAL(&lock);
+    status.pairing = false;
+    portEXIT_CRITICAL(&lock);
+    hub_events_post(HUB_EVT_BT_CHANGED, status.connected);
+}
+
 static int gap_event(struct ble_gap_event *event, void *arg)
 {
     struct ble_gap_conn_desc desc;
@@ -351,31 +496,85 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             conn_handle = event->connect.conn_handle;
+            link_encrypted = false;
             hid_kb_sub = false;
             hid_media_sub = false;
-            ble_gap_conn_find(conn_handle, &desc);
-            update_status(true, &desc.peer_id_addr);
-            ESP_LOGI(TAG, "connected to %s", status.peer);
-            ble_gap_security_initiate(conn_handle);
+            if (ble_gap_conn_find(conn_handle, &desc) == 0) {
+                if (peer_is_blocked(&desc.peer_id_addr)) {
+                    ESP_LOGW(TAG, "rejecting blocked peer");
+                    prefer_bonded = true;
+                    ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                    break;
+                }
+                int total_bonds = 0;
+                bool bonded = peer_is_bonded(&desc.peer_id_addr, &total_bonds);
+                if (!bonded && total_bonds > 0 && !pairing_is_open()) {
+                    ESP_LOGW(TAG, "rejecting unbonded peer outside pairing window");
+                    note_rejected(&desc.peer_id_addr);
+                    prefer_bonded = true;
+                    ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                    break;
+                }
+                ESP_LOGI(TAG, "link opened, securing...");
+                ble_gap_security_initiate(conn_handle);
+            }
         } else {
             advertise();
         }
         break;
-    case BLE_GAP_EVENT_DISCONNECT:
+    case BLE_GAP_EVENT_DISCONNECT: {
         ESP_LOGI(TAG, "disconnected, reason %d", event->disconnect.reason);
-        if (release_timer) {
-            esp_timer_stop(release_timer);
+        if (kb_release_timer) {
+            esp_timer_stop(kb_release_timer);
         }
+        if (media_release_timer) {
+            esp_timer_stop(media_release_timer);
+        }
+        bool was_connected = link_encrypted;
         conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        link_encrypted = false;
         hid_kb_sub = false;
         hid_media_sub = false;
-        update_status(false, NULL);
+        if (was_connected) {
+            update_status(false, NULL);
+        }
+        if (!pairing_is_open()) {
+            prefer_bonded = true;
+        }
         advertise();
         break;
+    }
     case BLE_GAP_EVENT_ENC_CHANGE:
         ESP_LOGI(TAG, "encryption status=%d", event->enc_change.status);
         if (conn_handle != BLE_HS_CONN_HANDLE_NONE && ble_gap_conn_find(conn_handle, &desc) == 0) {
-            update_status(true, &desc.peer_id_addr);
+            if (event->enc_change.status == 0) {
+                link_encrypted = true;
+                fail_clear(&desc.peer_id_addr);
+                pairing_until_us = 0;       // paired: the window has done its job
+                esp_timer_stop(pairing_timer);
+                update_status(true, &desc.peer_id_addr);
+            } else {
+                int64_t now = esp_timer_get_time();
+                fail_entry_t *fe = fail_find(&desc.peer_id_addr, true);
+                if (fe) {
+                    if (fe->last_us > 0 && (now - fe->last_us) > FAIL_WINDOW_US) {
+                        fe->fails = 0;
+                    }
+                    fe->fails++;
+                    fe->last_us = now;
+                    if (fe->fails >= FAIL_LIMIT) {
+                        ESP_LOGW(TAG, "peer failed encryption %d times in 60s; deleting bond & blocking 5m",
+                                 fe->fails);
+                        ble_store_util_delete_peer(&desc.peer_id_addr);
+                        fe->fails = 0;
+                        fe->blocked_until_us = now + FAIL_BLOCK_US;
+                        set_alert("A device could not connect. Remove 'Anna Hub' on it, then pair again in Settings > Bluetooth.");
+                        hub_events_post(HUB_EVT_BT_CHANGED, 0);
+                        prefer_bonded = true;
+                    }
+                }
+                ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);     // useless link: free it
+            }
         }
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
@@ -385,17 +584,20 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             hid_media_sub = event->subscribe.cur_notify != 0;
         }
         ESP_LOGI(TAG, "HID subscribe kb=%d media=%d", hid_kb_sub, hid_media_sub);
-        if (conn_handle != BLE_HS_CONN_HANDLE_NONE && ble_gap_conn_find(conn_handle, &desc) == 0) {
+        if (link_encrypted && conn_handle != BLE_HS_CONN_HANDLE_NONE
+                && ble_gap_conn_find(conn_handle, &desc) == 0) {
             update_status(true, &desc.peer_id_addr);
         }
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING:
         // Replace old bond when peer re-pairs (e.g. Windows forgot the device)
         if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+            fail_clear(&desc.peer_id_addr);
             ble_store_util_delete_peer(&desc.peer_id_addr);
         }
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     case BLE_GAP_EVENT_ADV_COMPLETE:
+        prefer_bonded = false;          // 5 s accept-list window ended; open to RPA reconnects
         advertise();
         break;
     default:
@@ -430,11 +632,23 @@ static void advertise(void)
         .conn_mode = BLE_GAP_CONN_MODE_UND,
         .disc_mode = BLE_GAP_DISC_MODE_GEN,
     };
-    rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
+    int32_t duration_ms = BLE_HS_FOREVER;
+    if (prefer_bonded && !pairing_is_open()) {
+        ble_addr_t good[8];
+        int ngood = get_good_bonds(good, 8);
+        if (ngood > 0 && ble_gap_wl_set(good, (uint8_t)ngood) == 0) {
+            params.filter_policy = BLE_HCI_ADV_FILT_CONN;
+            duration_ms = BONDED_ADV_MS;
+        } else {
+            prefer_bonded = false;
+        }
+    }
+    rc = ble_gap_adv_start(own_addr_type, NULL, duration_ms, &params, gap_event, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) {
         ESP_LOGE(TAG, "adv start failed: %d", rc);
     } else {
-        ESP_LOGI(TAG, "advertising HID keyboard as \"%s\"", name);
+        ESP_LOGI(TAG, "advertising HID keyboard as \"%s\"%s", name,
+                 params.filter_policy == BLE_HCI_ADV_FILT_CONN ? " (bonded priority)" : "");
     }
 }
 
@@ -478,9 +692,17 @@ static esp_err_t stack_start(void)
         ESP_LOGW(TAG, "not started: %u B internal RAM free, %u needed", (unsigned)dma_free, BLE_MIN_DMA_FREE);
         return ESP_ERR_NO_MEM;
     }
-    if (!release_timer) {
-        const esp_timer_create_args_t args = { .callback = release_cb, .name = "hid_rel" };
-        ESP_ERROR_CHECK(esp_timer_create(&args, &release_timer));
+    if (!kb_release_timer) {
+        const esp_timer_create_args_t args = { .callback = kb_release_cb, .name = "hid_kb_rel" };
+        ESP_ERROR_CHECK(esp_timer_create(&args, &kb_release_timer));
+    }
+    if (!media_release_timer) {
+        const esp_timer_create_args_t args = { .callback = media_release_cb, .name = "hid_med_rel" };
+        ESP_ERROR_CHECK(esp_timer_create(&args, &media_release_timer));
+    }
+    if (!pairing_timer) {
+        const esp_timer_create_args_t args = { .callback = pairing_expired_cb, .name = "bt_pair" };
+        ESP_ERROR_CHECK(esp_timer_create(&args, &pairing_timer));
     }
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
@@ -489,6 +711,7 @@ static esp_err_t stack_start(void)
     }
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_mitm = 0;
@@ -519,9 +742,16 @@ static esp_err_t stack_start(void)
 static esp_err_t stack_stop(void)
 {
     int64_t t0 = esp_timer_get_time();
-    if (release_timer) {
-        esp_timer_stop(release_timer);
+    if (kb_release_timer) {
+        esp_timer_stop(kb_release_timer);
     }
+    if (media_release_timer) {
+        esp_timer_stop(media_release_timer);
+    }
+    if (pairing_timer) {
+        esp_timer_stop(pairing_timer);
+    }
+    pairing_until_us = 0;
     esp_err_t err = nimble_port_stop();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble stop failed: %d", err);
@@ -529,6 +759,7 @@ static esp_err_t stack_stop(void)
     }
     synced = false;
     stack_started = false;
+    link_encrypted = false;
     conn_handle = BLE_HS_CONN_HANDLE_NONE;
     hid_kb_sub = false;
     hid_media_sub = false;
@@ -536,6 +767,7 @@ static esp_err_t stack_stop(void)
     portENTER_CRITICAL(&lock);
     status.connected = false;
     status.hid_ready = false;
+    status.pairing = false;
     status.peer[0] = '\0';
     portEXIT_CRITICAL(&lock);
     ESP_LOGI(TAG, "stack freed in %d ms", (int)((esp_timer_get_time() - t0) / 1000));
@@ -645,14 +877,13 @@ esp_err_t bt_svc_hid_send_key(uint8_t modifiers, uint8_t keycode)
         return ESP_ERR_INVALID_STATE;
     }
     uint8_t rpt[8] = { modifiers, 0, keycode, 0, 0, 0, 0, 0 };
-    esp_timer_stop(release_timer);
+    esp_timer_stop(kb_release_timer);
     portENTER_CRITICAL(&lock);
     memcpy(kb_report, rpt, sizeof(kb_report));
-    release_is_media = false;
     portEXIT_CRITICAL(&lock);
     esp_err_t err = notify_report(hid_kb_handle, rpt, sizeof(rpt));
     if (err == ESP_OK) {
-        esp_timer_start_once(release_timer, HID_RELEASE_US);
+        esp_timer_start_once(kb_release_timer, HID_RELEASE_US);
     }
     return err;
 }
@@ -663,14 +894,13 @@ esp_err_t bt_svc_hid_send_media(uint16_t usage)
         return ESP_ERR_INVALID_STATE;
     }
     uint8_t rpt[2] = { (uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8) };
-    esp_timer_stop(release_timer);
+    esp_timer_stop(media_release_timer);
     portENTER_CRITICAL(&lock);
     memcpy(media_report, rpt, sizeof(media_report));
-    release_is_media = true;
     portEXIT_CRITICAL(&lock);
     esp_err_t err = notify_report(hid_media_handle, rpt, sizeof(rpt));
     if (err == ESP_OK) {
-        esp_timer_start_once(release_timer, HID_RELEASE_US);
+        esp_timer_start_once(media_release_timer, HID_RELEASE_US);
     }
     return err;
 }
@@ -680,9 +910,103 @@ esp_err_t bt_svc_clear_bonds(void)
     if (!stack_started) {
         return ESP_ERR_INVALID_STATE;
     }
+    memset(fail_tbl, 0, sizeof(fail_tbl));
     int rc = ble_store_clear();
     ESP_LOGI(TAG, "cleared BLE bonds (rc=%d)", rc);
+    hub_events_post(HUB_EVT_BT_CHANGED, status.connected);
     return rc == 0 ? ESP_OK : ESP_FAIL;
+}
+
+int bt_svc_list_bonds(bt_bond_info_t *out, int max)
+{
+    if (!stack_started || !out || max <= 0) {
+        return 0;
+    }
+    ble_addr_t peers[8];
+    int num = 0;
+    if (ble_store_util_bonded_peers(peers, &num, 8) != 0) {
+        return 0;
+    }
+    bt_svc_status_t st;
+    bt_svc_get_status(&st);
+    int n = num < max ? num : max;
+    for (int i = 0; i < n; i++) {
+        memcpy(out[i].addr, peers[i].val, 6);
+        out[i].addr_type = peers[i].type;
+        snprintf(out[i].addr_str, sizeof(out[i].addr_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 peers[i].val[5], peers[i].val[4], peers[i].val[3],
+                 peers[i].val[2], peers[i].val[1], peers[i].val[0]);
+        out[i].connected = st.connected && strcmp(st.peer, out[i].addr_str) == 0;
+    }
+    return n;
+}
+
+esp_err_t bt_svc_forget_peer(const uint8_t addr[6], uint8_t addr_type)
+{
+    if (!stack_started || !addr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ble_addr_t peer = { .type = addr_type };
+    memcpy(peer.val, addr, 6);
+    fail_clear(&peer);
+    // Disconnect if this peer is currently connected
+    struct ble_gap_conn_desc desc;
+    if (conn_handle != BLE_HS_CONN_HANDLE_NONE && ble_gap_conn_find(conn_handle, &desc) == 0
+            && addr_eq(&desc.peer_id_addr, &peer)) {
+        ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    int rc = ble_store_util_delete_peer(&peer);
+    ESP_LOGI(TAG, "forgot BLE peer (rc=%d)", rc);
+    hub_events_post(HUB_EVT_BT_CHANGED, status.connected);
+    return rc == 0 ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t bt_svc_start_pairing(int seconds)
+{
+    if (!stack_started || !status.enabled) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (seconds <= 0) {
+        seconds = 60;
+    }
+    memset(fail_tbl, 0, sizeof(fail_tbl));
+    prefer_bonded = false;
+    pairing_until_us = esp_timer_get_time() + (int64_t)seconds * 1000000LL;
+    if (pairing_timer) {
+        esp_timer_stop(pairing_timer);
+        esp_timer_start_once(pairing_timer, (uint64_t)seconds * 1000000ULL);
+    }
+    portENTER_CRITICAL(&lock);
+    status.pairing = true;
+    portEXIT_CRITICAL(&lock);
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_adv_stop();
+        advertise();
+    }
+    hub_events_post(HUB_EVT_BT_CHANGED, status.connected);
+    return ESP_OK;
+}
+
+int bt_svc_pairing_left_s(void)
+{
+    if (!pairing_is_open()) {
+        return 0;
+    }
+    int64_t rem = (pairing_until_us - esp_timer_get_time() + 999999LL) / 1000000LL;
+    return rem > 0 ? (int)rem : 0;
+}
+
+bool bt_svc_take_alert(char *buf, size_t len)
+{
+    bool have = false;
+    portENTER_CRITICAL(&lock);
+    if (alert_msg[0]) {
+        strlcpy(buf, alert_msg, len);
+        alert_msg[0] = '\0';
+        have = true;
+    }
+    portEXIT_CRITICAL(&lock);
+    return have;
 }
 
 size_t bt_svc_get_message(char *buf, size_t len)

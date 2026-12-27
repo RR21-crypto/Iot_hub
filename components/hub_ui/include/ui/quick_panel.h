@@ -13,6 +13,8 @@ void quick_panel_open(void);
 
 void quick_panel_close(void);
 
+void quick_panel_back(void);
+
 bool quick_panel_is_open(void);
 
 /**
@@ -24,5 +26,10 @@ void quick_panel_refresh(void);
  * @brief A WiFi scan is over: list the networks if the WiFi card is open
  */
 void quick_panel_wifi_scanned(void);
+
+/**
+ * @brief MicroSD state changed: clear pending mount state and refresh tiles/sheet
+ */
+void quick_panel_sd_changed(void);
 
 void quick_panel_apply_theme(void);

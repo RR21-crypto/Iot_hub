@@ -61,6 +61,11 @@ void sd_svc_get_status(sd_status_t *out);
 
 bool sd_svc_is_mounted(void);
 
+/**
+ * @brief Refresh cached free/total bytes on the SD worker task and post HUB_EVT_SD_CHANGED.
+ */
+void sd_svc_refresh_space(void);
+
 const char *sd_state_name(sd_state_t state);
 
 /**

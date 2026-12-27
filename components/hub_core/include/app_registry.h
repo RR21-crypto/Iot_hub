@@ -26,6 +26,7 @@ typedef struct {
     int dock;                               // position in the dock (1..4), 0 = not there
     bool dock_only;                         // in the dock, not in the grid
     bool fullscreen;                        // no title bar: parent is 480 x 448 below status bar
+    bool handles_theme;                     // true if app updates its own widgets on THEME_CHANGED
     void (*create)(lv_obj_t *parent);       // build the UI inside parent
     void (*destroy)(void);                  // optional: free non-LVGL resources
     bool (*on_back)(void);                  // optional: back swipe; close a sub-page and return true

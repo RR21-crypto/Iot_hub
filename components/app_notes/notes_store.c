@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "services/storage.h"
 #include "notes_store.h"
@@ -108,6 +109,34 @@ esp_err_t notes_store_load(uint32_t id, char *buf, size_t len)
     return ESP_OK;
 }
 
+char *notes_store_load_alloc(uint32_t id)
+{
+    char path[NOTE_PATH_LEN];
+    note_path(path, sizeof(path), id);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    char *buf = heap_caps_malloc((size_t)sz + 1, MALLOC_CAP_SPIRAM);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t n = fread(buf, 1, (size_t)sz, f);
+    buf[n] = '\0';
+    fclose(f);
+    return buf;
+}
+
 esp_err_t notes_store_save(uint32_t *id, const char *text)
 {
     if (*id == 0) {
@@ -122,16 +151,14 @@ esp_err_t notes_store_save(uint32_t *id, const char *text)
 
     char path[NOTE_PATH_LEN];
     note_path(path, sizeof(path), *id);
-    FILE *f = fopen(path, "w");
-    if (!f) {
-        ESP_LOGE(TAG, "cannot write %s", path);
-        return ESP_FAIL;
-    }
     size_t len = strlen(text);
-    bool ok = fwrite(text, 1, len, f) == len;
-    fclose(f);
+    esp_err_t err = storage_write_atomic(path, text, len);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "cannot write %s", path);
+        return err;
+    }
     ESP_LOGI(TAG, "saved note %lu (%u bytes)", (unsigned long)*id, (unsigned)len);
-    return ok ? ESP_OK : ESP_FAIL;
+    return ESP_OK;
 }
 
 esp_err_t notes_store_delete(uint32_t id)

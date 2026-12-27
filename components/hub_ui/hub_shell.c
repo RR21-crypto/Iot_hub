@@ -12,6 +12,8 @@
 #include "services/ota_svc.h"
 #include "services/sd_svc.h"
 #include "services/time_svc.h"
+#include "services/weather_svc.h"
+#include "services/wifi_svc.h"
 #include "ui/gestures.h"
 #include "ui/island.h"
 #include "ui/launcher.h"
@@ -55,9 +57,20 @@ static lv_obj_t *create_app_screen(const char *title, bool fullscreen, lv_obj_t 
     return scr;
 }
 
+void hub_shell_close_overlays(void)
+{
+    recents_close();
+    quick_panel_close();
+    notif_shade_close();
+}
+
 static void switch_begin(bool opening)
 {
-    if (!opening) {
+    if (opening) {
+        if (recents_is_open() || quick_panel_is_open() || notif_shade_is_open()) {
+            hub_shell_close_overlays();
+        }
+    } else {
         gestures_set_game_mode(false);
         recents_capture();
     }
@@ -113,6 +126,14 @@ static void watch_sd(void)
 
 static void on_tick(void)
 {
+    static bool rb_checked;
+    if (!rb_checked) {
+        rb_checked = true;
+        if (ota_health_take_rollback_notice()) {
+            notif_shade_push(LV_SYMBOL_WARNING, "Update",
+                             "The update did not work. The old version is back.", true);
+        }
+    }
     struct tm now;
     bool has_time = time_svc_now(&now);
     statusbar_set_time(has_time ? &now : NULL);
@@ -123,13 +144,29 @@ static void on_tick(void)
     ui_screen_timeout_tick();
     watch_sd();
     ota_health_tick(unlock_display, lock_display);
+
+    // Refresh weather forecast every 3 hours while WiFi is up (also follows DST for auto time zone)
+    static int weather_ticks;
+    if (++weather_ticks >= 3 * 3600) {
+        weather_ticks = 0;
+        wifi_svc_status_t ws;
+        wifi_svc_get_status(&ws);
+        if (ws.state == WIFI_SVC_CONNECTED) {
+            weather_svc_refresh();
+        }
+    }
 }
 
 static void show_ota_progress(int percent)
 {
-    char text[32];
+    char text[96];
     if (percent < 0) {
-        snprintf(text, sizeof(text), "Update failed");
+        const char *reason = ota_svc_last_error();
+        if (reason) {
+            snprintf(text, sizeof(text), "Update failed: %s", reason);
+        } else {
+            snprintf(text, sizeof(text), "Update failed");
+        }
     } else if (percent >= 100) {
         snprintf(text, sizeof(text), "Update done, restarting...");
     } else {
@@ -146,14 +183,24 @@ static void show_ota_progress(int percent)
 static void on_hub_event(hub_event_id_t event, int arg)
 {
     switch (event) {
-    case HUB_EVT_WIFI_UP:
+    case HUB_EVT_WIFI_UP: {
         statusbar_set_wifi(true);
         quick_panel_refresh();
+        weather_t w;
+        if (!weather_svc_get(&w)) {
+            weather_svc_refresh();
+        }
         break;
-    case HUB_EVT_WIFI_DOWN:
+    }
+    case HUB_EVT_WIFI_DOWN: {
         statusbar_set_wifi(false);
         quick_panel_refresh();
+        char alert[128];
+        if (wifi_svc_take_alert(alert, sizeof(alert))) {
+            notif_shade_push(LV_SYMBOL_WIFI, "WiFi", alert, true);
+        }
         break;
+    }
     case HUB_EVT_WIFI_SCAN_DONE:
         quick_panel_wifi_scanned();
         break;
@@ -165,6 +212,11 @@ static void on_hub_event(hub_event_id_t event, int arg)
         bt_svc_get_status(&st);
         statusbar_set_bt(st.enabled, st.connected);
         quick_panel_refresh();
+        char alert[128];
+        if (bt_svc_take_alert(alert, sizeof(alert))) {
+            notif_shade_push(LV_SYMBOL_BLUETOOTH, "Bluetooth", alert, true);
+            ui_sound_beep(1);
+        }
         break;
     }
     case HUB_EVT_BT_MESSAGE: {
@@ -176,16 +228,37 @@ static void on_hub_event(hub_event_id_t event, int arg)
         break;
     }
     case HUB_EVT_NOTIFY: {
-        char title[28], text[112];
-        if (ota_svc_take_notify(title, sizeof(title), text, sizeof(text))) {
+        char title[28], text[200];
+        bool any = false;
+        while (ota_svc_take_notify(title, sizeof(title), text, sizeof(text))) {
             notif_shade_push(LV_SYMBOL_BELL, title, text, true);
+            any = true;
+        }
+        if (any) {
             ui_sound_beep(1);
         }
         break;
     }
     case HUB_EVT_SD_CHANGED:
-        quick_panel_refresh();
+        quick_panel_sd_changed();
         break;
+    case HUB_EVT_WEATHER_UPDATED:
+        if (arg == 0) {
+            weather_t w;
+            if (weather_svc_get(&w) && w.has_utc_offset) {
+                time_svc_apply_auto_zone(w.utc_offset_s / 60);
+            }
+        }
+        break;
+    case HUB_EVT_TIME_SYNCED: {
+        struct tm now;
+        bool has_time = time_svc_now(&now);
+        statusbar_set_time(has_time ? &now : NULL);
+        if (has_time) {
+            ui_look_auto_tick(now.tm_hour);
+        }
+        break;
+    }
     case HUB_EVT_STORE_CHANGED:
         launcher_reload();
         break;

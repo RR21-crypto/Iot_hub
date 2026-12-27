@@ -1,6 +1,7 @@
 /*
  * Stream Deck JSON profile engine with MicroSD/LittleFS loading and built-in presets.
  */
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,52 +34,59 @@ static bool ensure_profiles(void)
     return profiles != NULL;
 }
 
+typedef struct {
+    const char *name;
+    const char *sym;
+} deck_icon_entry_t;
+
+static const deck_icon_entry_t icon_map[] = {
+    { "mute",       LV_SYMBOL_MUTE },
+    { "vol",        LV_SYMBOL_VOLUME_MAX },
+    { "vol_down",   LV_SYMBOL_VOLUME_MID },
+    { "play",       LV_SYMBOL_PLAY },
+    { "pause",      LV_SYMBOL_PAUSE },
+    { "next",       LV_SYMBOL_RIGHT },
+    { "prev",       LV_SYMBOL_LEFT },
+    { "up",         LV_SYMBOL_UP },
+    { "arrow_down", LV_SYMBOL_DOWN },
+    { "list",       LV_SYMBOL_LIST },
+    { "shot",       LV_SYMBOL_IMAGE },
+    { "lock",       LV_SYMBOL_EYE_CLOSE },
+    { "lamp",       LV_SYMBOL_EYE_OPEN },
+    { "fan",        LV_SYMBOL_REFRESH },
+    { "power",      LV_SYMBOL_BELL },
+    { "edit",       LV_SYMBOL_EDIT },
+    { "file",       LV_SYMBOL_FILE },
+    { "build",      LV_SYMBOL_SETTINGS },
+    { "ok",         LV_SYMBOL_OK },
+    { "down",       LV_SYMBOL_DOWNLOAD },
+    { "plus",       LV_SYMBOL_PLUS },
+    { "warning",    LV_SYMBOL_WARNING },
+};
+
 static const char *icon_from_name(const char *name)
 {
     if (!name || !name[0]) {
         return LV_SYMBOL_SETTINGS;
     }
-    if (strcasecmp(name, "mute") == 0)       return LV_SYMBOL_MUTE;
-    if (strcasecmp(name, "vol") == 0)        return LV_SYMBOL_VOLUME_MAX;
-    if (strcasecmp(name, "play") == 0)       return LV_SYMBOL_PLAY;
-    if (strcasecmp(name, "pause") == 0)      return LV_SYMBOL_PAUSE;
-    if (strcasecmp(name, "next") == 0)       return LV_SYMBOL_RIGHT;
-    if (strcasecmp(name, "prev") == 0)       return LV_SYMBOL_LEFT;
-    if (strcasecmp(name, "shot") == 0)       return LV_SYMBOL_IMAGE;
-    if (strcasecmp(name, "lock") == 0)       return LV_SYMBOL_EYE_CLOSE;
-    if (strcasecmp(name, "lamp") == 0)       return LV_SYMBOL_EYE_OPEN;
-    if (strcasecmp(name, "fan") == 0)        return LV_SYMBOL_REFRESH;
-    if (strcasecmp(name, "power") == 0)      return LV_SYMBOL_BELL;
-    if (strcasecmp(name, "edit") == 0)       return LV_SYMBOL_EDIT;
-    if (strcasecmp(name, "file") == 0)       return LV_SYMBOL_FILE;
-    if (strcasecmp(name, "build") == 0)      return LV_SYMBOL_SETTINGS;
-    if (strcasecmp(name, "ok") == 0)         return LV_SYMBOL_OK;
-    if (strcasecmp(name, "down") == 0)       return LV_SYMBOL_DOWNLOAD;
-    if (strcasecmp(name, "plus") == 0)       return LV_SYMBOL_PLUS;
-    if (strcasecmp(name, "warning") == 0)    return LV_SYMBOL_WARNING;
+    for (size_t i = 0; i < sizeof(icon_map) / sizeof(icon_map[0]); i++) {
+        if (strcasecmp(name, icon_map[i].name) == 0) {
+            return icon_map[i].sym;
+        }
+    }
     return LV_SYMBOL_SETTINGS;
 }
 
 static const char *name_from_icon(const char *sym)
 {
-    if (!sym) return "build";
-    if (strcmp(sym, LV_SYMBOL_MUTE) == 0)       return "mute";
-    if (strcmp(sym, LV_SYMBOL_VOLUME_MAX) == 0) return "vol";
-    if (strcmp(sym, LV_SYMBOL_PLAY) == 0)       return "play";
-    if (strcmp(sym, LV_SYMBOL_PAUSE) == 0)      return "pause";
-    if (strcmp(sym, LV_SYMBOL_RIGHT) == 0)      return "next";
-    if (strcmp(sym, LV_SYMBOL_LEFT) == 0)       return "prev";
-    if (strcmp(sym, LV_SYMBOL_IMAGE) == 0)      return "shot";
-    if (strcmp(sym, LV_SYMBOL_EYE_CLOSE) == 0)  return "lock";
-    if (strcmp(sym, LV_SYMBOL_EYE_OPEN) == 0)   return "lamp";
-    if (strcmp(sym, LV_SYMBOL_REFRESH) == 0)    return "fan";
-    if (strcmp(sym, LV_SYMBOL_BELL) == 0)       return "power";
-    if (strcmp(sym, LV_SYMBOL_EDIT) == 0)       return "edit";
-    if (strcmp(sym, LV_SYMBOL_FILE) == 0)       return "file";
-    if (strcmp(sym, LV_SYMBOL_OK) == 0)         return "ok";
-    if (strcmp(sym, LV_SYMBOL_DOWNLOAD) == 0)   return "down";
-    if (strcmp(sym, LV_SYMBOL_PLUS) == 0)       return "plus";
-    if (strcmp(sym, LV_SYMBOL_WARNING) == 0)    return "warning";
+    if (!sym) {
+        return "build";
+    }
+    for (size_t i = 0; i < sizeof(icon_map) / sizeof(icon_map[0]); i++) {
+        if (strcmp(sym, icon_map[i].sym) == 0) {
+            return icon_map[i].name;
+        }
+    }
     return "build";
 }
 
@@ -108,17 +116,17 @@ static void load_defaults(void)
         .kind = DECK_KEY_BLE_KEY, .mod = BT_HID_MOD_LGUI, .keycode = BT_HID_KEY_L,
     };
     w->keys[3] = (deck_key_t) {
-        .label = "Desk lamp", .sub = "Off", .symbol = LV_SYMBOL_EYE_OPEN,
+        .label = "Desk lamp", .sub = "--", .symbol = LV_SYMBOL_EYE_OPEN,
         .kind = DECK_KEY_MQTT,
         .pub_topic = "anna/desk/lamp/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state",
     };
     w->keys[4] = (deck_key_t) {
-        .label = "Fan", .sub = "Off", .symbol = LV_SYMBOL_REFRESH,
+        .label = "Fan", .sub = "--", .symbol = LV_SYMBOL_REFRESH,
         .kind = DECK_KEY_MQTT,
         .pub_topic = "anna/desk/fan/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state",
     };
     w->keys[5] = (deck_key_t) {
-        .label = "Soldering", .sub = "Off", .symbol = LV_SYMBOL_WARNING,
+        .label = "Soldering", .sub = "--", .symbol = LV_SYMBOL_WARNING,
         .kind = DECK_KEY_MQTT,
         .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state",
     };
@@ -140,11 +148,11 @@ static void load_defaults(void)
         .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_NEXT,
     };
     m->keys[3] = (deck_key_t) {
-        .label = "Vol down", .sub = "Volume", .symbol = LV_SYMBOL_DOWN,
+        .label = "Vol down", .sub = "Volume", .symbol = LV_SYMBOL_VOLUME_MID,
         .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN,
     };
     m->keys[4] = (deck_key_t) {
-        .label = "Vol up", .sub = "Volume", .symbol = LV_SYMBOL_UP,
+        .label = "Vol up", .sub = "Volume", .symbol = LV_SYMBOL_VOLUME_MAX,
         .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_UP,
     };
     m->keys[5] = (deck_key_t) {
@@ -182,7 +190,7 @@ static void load_defaults(void)
     };
 }
 
-static bool parse_json(const char *json_text)
+static bool parse_json_into(const char *json_text, bool append, const char *force_pack_id)
 {
     cJSON *root = cJSON_Parse(json_text);
     if (!root) {
@@ -193,9 +201,12 @@ static bool parse_json(const char *json_text)
         cJSON_Delete(root);
         return false;
     }
-    memset(profiles, 0, DECK_MAX_PROFILES * sizeof(deck_profile_t));
-    profile_count = 0;
+    if (!append) {
+        memset(profiles, 0, DECK_MAX_PROFILES * sizeof(deck_profile_t));
+        profile_count = 0;
+    }
 
+    int start_count = profile_count;
     cJSON *jp;
     cJSON_ArrayForEach(jp, arr) {
         if (profile_count >= DECK_MAX_PROFILES) {
@@ -207,7 +218,14 @@ static bool parse_json(const char *json_text)
             continue;
         }
         deck_profile_t *p = &profiles[profile_count];
+        memset(p, 0, sizeof(*p));
         strlcpy(p->name, jname->valuestring, sizeof(p->name));
+        cJSON *jpack = cJSON_GetObjectItem(jp, "pack");
+        if (force_pack_id && force_pack_id[0]) {
+            strlcpy(p->pack_id, force_pack_id, sizeof(p->pack_id));
+        } else if (cJSON_IsString(jpack)) {
+            strlcpy(p->pack_id, jpack->valuestring, sizeof(p->pack_id));
+        }
         p->key_count = 0;
 
         cJSON *jk;
@@ -234,7 +252,7 @@ static bool parse_json(const char *json_text)
                 strlcpy(k->pub_payload, cJSON_IsString(jpay) ? jpay->valuestring : "TOGGLE", sizeof(k->pub_payload));
                 strlcpy(k->state_topic, cJSON_IsString(jst) ? jst->valuestring : "", sizeof(k->state_topic));
                 if (!k->sub[0]) {
-                    strlcpy(k->sub, "Off", sizeof(k->sub));
+                    strlcpy(k->sub, "--", sizeof(k->sub));
                 }
             } else if (strcasecmp(ks, "ble_media") == 0) {
                 k->kind = DECK_KEY_BLE_MEDIA;
@@ -257,13 +275,16 @@ static bool parse_json(const char *json_text)
         }
     }
     cJSON_Delete(root);
-    return profile_count > 0;
+    return profile_count > start_count;
 }
 
-static bool try_load_file(const char *path, bool use_sd_lease)
+static bool try_load_file(const char *path, bool use_sd_lease, bool append, const char *pack_id)
 {
     if (use_sd_lease && !sd_svc_io_begin()) {
         return false;
+    }
+    if (use_sd_lease) {
+        storage_recover_bak(path);
     }
     FILE *f = fopen(path, "rb");
     char *buf = NULL;
@@ -283,7 +304,7 @@ static bool try_load_file(const char *path, bool use_sd_lease)
     if (use_sd_lease) {
         sd_svc_io_end();
     }
-    bool ok = buf && parse_json(buf);
+    bool ok = buf && parse_json_into(buf, append, pack_id);
     free(buf);
     if (ok) {
         ESP_LOGI(TAG, "loaded %d profile(s) from %s", profile_count, path);
@@ -291,8 +312,34 @@ static bool try_load_file(const char *path, bool use_sd_lease)
     return ok;
 }
 
+static void append_installed_packs(void)
+{
+    DIR *dir = opendir(STORAGE_USER_PATH "/packs");
+    if (!dir) {
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && profile_count < DECK_MAX_PROFILES) {
+        size_t n = strlen(ent->d_name);
+        if (n <= 5 || strcasecmp(ent->d_name + n - 5, ".json") != 0) {
+            continue;
+        }
+        char pack_id[24] = { 0 };
+        size_t idlen = n - 5;
+        if (idlen >= sizeof(pack_id)) {
+            idlen = sizeof(pack_id) - 1;
+        }
+        memcpy(pack_id, ent->d_name, idlen);
+        char path[96];
+        snprintf(path, sizeof(path), STORAGE_USER_PATH "/packs/%s", ent->d_name);
+        try_load_file(path, false, true, pack_id);
+    }
+    closedir(dir);
+}
+
 static void register_mqtt_topics(void)
 {
+    mqtt_svc_clear_topics();
     for (int i = 0; i < profile_count; i++) {
         for (int k = 0; k < profiles[i].key_count; k++) {
             const deck_key_t *dk = &profiles[i].keys[k];
@@ -305,16 +352,11 @@ static void register_mqtt_topics(void)
 
 void deck_profiles_load(void)
 {
-    bool ok = false;
-    if (sd_svc_is_mounted()) {
-        ok = try_load_file(DECK_SD_FILE, true);
-    }
-    if (!ok) {
-        ok = try_load_file(DECK_USER_FILE, false);
-    }
-    if (!ok) {
+    // Always prefer /user/deck.json so edits are never shadowed by an older SD export (F13)
+    if (!try_load_file(DECK_USER_FILE, false, false, NULL)) {
         load_defaults();
-        ESP_LOGI(TAG, "using %d built-in profiles", profile_count);
+        append_installed_packs();
+        ESP_LOGI(TAG, "using %d profile(s) (defaults + packs)", profile_count);
     }
     register_mqtt_topics();
 }
@@ -347,6 +389,9 @@ static esp_err_t write_profiles_json(const char *path, bool use_sd_lease)
         const deck_profile_t *p = &profiles[i];
         cJSON *jp = cJSON_CreateObject();
         cJSON_AddStringToObject(jp, "name", p->name);
+        if (p->pack_id[0]) {
+            cJSON_AddStringToObject(jp, "pack", p->pack_id);
+        }
         cJSON *jkeys = cJSON_AddArrayToObject(jp, "keys");
         for (int k = 0; k < p->key_count; k++) {
             const deck_key_t *dk = &p->keys[k];
@@ -382,24 +427,7 @@ static esp_err_t write_profiles_json(const char *path, bool use_sd_lease)
 
     esp_err_t err = ESP_FAIL;
     if (!use_sd_lease || sd_svc_io_begin()) {
-        char tmp[128];
-        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-        FILE *f = fopen(tmp, "wb");
-        if (f) {
-            size_t len = strlen(text);
-            bool ok = fwrite(text, 1, len, f) == len && fflush(f) == 0 && ferror(f) == 0;
-            fclose(f);
-            if (ok) {
-                unlink(path);
-                if (rename(tmp, path) == 0) {
-                    err = ESP_OK;
-                } else {
-                    unlink(tmp);
-                }
-            } else {
-                unlink(tmp);
-            }
-        }
+        err = storage_write_atomic(path, text, strlen(text));
         if (use_sd_lease) {
             sd_svc_io_end();
         }
@@ -484,4 +512,17 @@ esp_err_t deck_profiles_export_sd(void)
         return ESP_ERR_INVALID_STATE;
     }
     return write_profiles_json(DECK_SD_FILE, true);
+}
+
+esp_err_t deck_profiles_import_sd(void)
+{
+    if (!sd_svc_is_mounted()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!try_load_file(DECK_SD_FILE, true, false, NULL)) {
+        deck_profiles_load();       // the table may be half overwritten: back to the user's profiles
+        return ESP_ERR_NOT_FOUND;
+    }
+    register_mqtt_topics();
+    return write_profiles_json(DECK_USER_FILE, false);
 }

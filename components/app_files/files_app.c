@@ -262,6 +262,86 @@ static uint8_t *load_file_psram(const char *path, bool use_sd_lease, size_t max_
     return buf;
 }
 
+static uint8_t *load_text_preview(const char *path, bool use_sd_lease, size_t max_bytes,
+                                  size_t *out_size, bool *truncated, bool *read_err)
+{
+    *out_size = 0;
+    *truncated = false;
+    *read_err = false;
+    if (use_sd_lease && !sd_svc_io_begin()) {
+        *read_err = true;
+        return NULL;
+    }
+    FILE *fp = fopen(path, "rb");
+    uint8_t *buf = NULL;
+    size_t got = 0;
+    if (!fp) {
+        *read_err = true;
+    } else {
+        fseek(fp, 0, SEEK_END);
+        long len = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        if (len < 0) {
+            *read_err = true;
+        } else if (len > 0) {
+            size_t want = (size_t)len;
+            if (want > max_bytes) {
+                want = max_bytes;
+                *truncated = true;
+            }
+            buf = heap_caps_malloc(want + 32, MALLOC_CAP_SPIRAM);
+            if (!buf) {
+                *read_err = true;
+            } else {
+                got = fread(buf, 1, want, fp);
+                if (got == 0 && ferror(fp)) {
+                    free(buf);
+                    buf = NULL;
+                    *read_err = true;
+                } else {
+                    buf[got] = '\0';
+                }
+            }
+        }
+        fclose(fp);
+    }
+    if (use_sd_lease) {
+        sd_svc_io_end();
+    }
+    *out_size = got;
+    return buf;
+}
+
+static bool is_protected_user_file(void)
+{
+    if (f.kind != ROOT_USER) {
+        return false;
+    }
+    if (strcmp(f.preview_path, STORAGE_USER_PATH "/deck.json") == 0) {
+        return true;
+    }
+    size_t plen = strlen(STORAGE_USER_PATH "/packs/");
+    return strncmp(f.preview_path, STORAGE_USER_PATH "/packs/", plen) == 0;
+}
+
+static bool dir_has_entries(const char *path)
+{
+    DIR *dir = opendir(path);
+    if (!dir) {
+        return false;
+    }
+    bool any = false;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
+            any = true;
+            break;
+        }
+    }
+    closedir(dir);
+    return any;
+}
+
 static int entry_cmp(const void *a, const void *b)
 {
     const file_entry_t *ea = (const file_entry_t *)a;
@@ -367,17 +447,10 @@ static void close_confirm(void)
     }
 }
 
-static void confirm_cancel_clicked(lv_event_t *e)
+static void confirm_delete_clicked(void *unused)
 {
-    (void)e;
-    close_confirm();
-}
-
-static void confirm_delete_clicked(lv_event_t *e)
-{
-    (void)e;
-    close_confirm();
-    if (f.kind == ROOT_ASSETS || !f.preview_path[0]) {
+    (void)unused;
+    if (f.kind == ROOT_ASSETS || !f.preview_path[0] || is_protected_user_file()) {
         return;
     }
     bool use_sd = (f.kind == ROOT_SD);
@@ -390,6 +463,9 @@ static void confirm_delete_clicked(lv_event_t *e)
     }
     ui_sound_beep(1);
     if (rc == 0) {
+        if (use_sd) {
+            sd_svc_refresh_space();
+        }
         ui_toast_show("File deleted");
         close_preview();
         schedule_rebuild();
@@ -404,70 +480,9 @@ static void delete_clicked(lv_event_t *e)
     if (f.kind == ROOT_ASSETS || !f.root) {
         return;
     }
-    close_confirm();
-    f.confirm = lv_obj_create(lv_screen_active());
-    lv_obj_remove_style_all(f.confirm);
-    lv_obj_set_size(f.confirm, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_set_style_bg_color(f.confirm, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(f.confirm, LV_OPA_50, 0);
-    lv_obj_add_event_cb(f.confirm, confirm_cancel_clicked, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *card = lv_obj_create(f.confirm);
-    lv_obj_set_size(card, 340, LV_SIZE_CONTENT);
-    lv_obj_center(card);
-    lv_obj_set_style_bg_color(card, lv_color_hex(UI_COLOR_SURFACE), 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(card, 22, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(ui_palette()->glass_border), 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_pad_all(card, 20, 0);
-    lv_obj_set_style_pad_row(card, 12, 0);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *title = lv_label_create(card);
-    lv_label_set_text(title, "Delete file?");
-    lv_obj_set_style_text_font(title, &ui_font_20, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(UI_COLOR_TEXT), 0);
-
-    lv_obj_t *msg = lv_label_create(card);
-    lv_obj_set_width(msg, lv_pct(100));
-    lv_label_set_long_mode(msg, LV_LABEL_LONG_MODE_WRAP);
-    lv_label_set_text_fmt(msg, "Permanently remove \"%s\"?", f.preview_name);
-    lv_obj_set_style_text_font(msg, &ui_font_14, 0);
-    lv_obj_set_style_text_color(msg, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-
-    lv_obj_t *row = lv_obj_create(card);
-    lv_obj_remove_style_all(row);
-    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(row, 10, 0);
-
-    lv_obj_t *btn_del = lv_button_create(row);
-    lv_obj_set_height(btn_del, 42);
-    lv_obj_set_flex_grow(btn_del, 1);
-    lv_obj_set_style_radius(btn_del, 14, 0);
-    lv_obj_set_style_shadow_width(btn_del, 0, 0);
-    lv_obj_set_style_bg_color(btn_del, lv_color_hex(0xB8463C), 0);
-    lv_obj_add_event_cb(btn_del, confirm_delete_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l_del = lv_label_create(btn_del);
-    lv_label_set_text(l_del, LV_SYMBOL_TRASH " Delete");
-    lv_obj_set_style_text_font(l_del, &ui_font_16, 0);
-    lv_obj_set_style_text_color(l_del, lv_color_white(), 0);
-    lv_obj_center(l_del);
-
-    lv_obj_t *btn_no = lv_button_create(row);
-    lv_obj_set_height(btn_no, 42);
-    lv_obj_set_flex_grow(btn_no, 1);
-    lv_obj_set_style_radius(btn_no, 14, 0);
-    lv_obj_set_style_shadow_width(btn_no, 0, 0);
-    lv_obj_set_style_bg_color(btn_no, lv_color_hex(UI_COLOR_TRACK), 0);
-    lv_obj_add_event_cb(btn_no, confirm_cancel_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l_no = lv_label_create(btn_no);
-    lv_label_set_text(l_no, "Cancel");
-    lv_obj_set_style_text_font(l_no, &ui_font_16, 0);
-    lv_obj_set_style_text_color(l_no, lv_color_hex(UI_COLOR_TEXT), 0);
-    lv_obj_center(l_no);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "Permanently remove \"%s\"?", f.preview_name);
+    ui_confirm("Delete file?", msg, LV_SYMBOL_TRASH " Delete", true, confirm_delete_clicked, NULL);
 }
 
 /* ---------- File preview ---------- */
@@ -602,23 +617,27 @@ static void open_file_preview(const file_entry_t *ent)
         lv_obj_set_scroll_dir(box, LV_DIR_VER);
 
         size_t sz = 0;
-        uint8_t *txt = load_file_psram(f.preview_path, use_sd, MAX_TEXT_BYTES, &sz);
+        bool truncated = false, read_err = false;
+        uint8_t *txt = load_text_preview(f.preview_path, use_sd, MAX_TEXT_BYTES, &sz, &truncated, &read_err);
         lv_obj_t *lbl = lv_label_create(box);
         lv_obj_set_width(lbl, lv_pct(100));
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT), 0);
-        if (txt && sz > 0) {
+        if (read_err) {
+            lv_label_set_text(lbl, "Cannot read file");
+        } else if (txt && sz > 0) {
             for (size_t i = 0; i < sz; i++) {
                 if (txt[i] < 0x20 && txt[i] != '\n' && txt[i] != '\r' && txt[i] != '\t') {
                     txt[i] = '.';
                 }
             }
+            if (truncated) {
+                memcpy(txt + sz, "\n\n... (truncated at 4 KB)", 26);
+            }
             lv_label_set_text(lbl, (const char *)txt);
         } else {
-            lv_label_set_text(lbl, ent->size > MAX_TEXT_BYTES
-                ? "Text file larger than 4 KB preview limit."
-                : "(Empty file)");
+            lv_label_set_text(lbl, "(Empty file)");
         }
         free(txt);
     } else {
@@ -666,7 +685,7 @@ static void open_file_preview(const file_entry_t *ent)
     lv_obj_set_style_text_color(l_b, lv_color_hex(UI_COLOR_TEXT), 0);
     lv_obj_center(l_b);
 
-    if (f.kind != ROOT_ASSETS) {
+    if (f.kind != ROOT_ASSETS && !is_protected_user_file()) {
         lv_obj_t *btn_del = lv_button_create(bar);
         lv_obj_set_size(btn_del, 112, 40);
         lv_obj_set_style_radius(btn_del, 14, 0);
@@ -786,6 +805,9 @@ static void render_browser(void)
         return;
     }
     for (int i = 0; i < 3; i++) {
+        if (!f.tab_btns[i]) {
+            continue;
+        }
         bool active = ((int)f.kind == i);
         lv_obj_set_style_bg_color(f.tab_btns[i], lv_color_hex(active ? UI_COLOR_ACCENT : UI_COLOR_TRACK), 0);
         lv_obj_t *lbl = lv_obj_get_child(f.tab_btns[i], 0);
@@ -933,8 +955,9 @@ static void files_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(tabs, 8, 0);
 
+    bool show_assets = dir_has_entries(STORAGE_ASSETS_PATH);
     static const char *const names[] = { "MicroSD", "User", "Assets" };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (show_assets ? 3 : 2); i++) {
         lv_obj_t *btn = lv_button_create(tabs);
         lv_obj_set_height(btn, 36);
         lv_obj_set_flex_grow(btn, 1);
@@ -978,7 +1001,7 @@ static void files_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(f.list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(f.list, 8, 0);
     lv_obj_set_style_pad_hor(f.list, 10, 0);
-    lv_obj_set_style_pad_bottom(f.list, 10, 0);
+    lv_obj_set_style_pad_bottom(f.list, 24, 0);
 
     // Bottom storage strip
     f.strip = lv_obj_create(parent);
@@ -1054,6 +1077,7 @@ static const app_desc_t files_app = {
     .icon_img = &app_icon,
     .color = 0x3D7A8A,
     .order = 70,
+    .handles_theme = true,
     .create = files_create,
     .destroy = files_destroy,
     .on_back = files_back,

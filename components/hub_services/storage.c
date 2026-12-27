@@ -3,6 +3,9 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "esp_check.h"
 #include "esp_core_dump.h"
 #include "esp_littlefs.h"
@@ -139,4 +142,99 @@ bool storage_nvs_was_erased(void)
 bool storage_user_corrupt(void)
 {
     return user_corrupt;
+}
+
+static bool is_littlefs_path(const char *path)
+{
+    size_t n = strlen(STORAGE_USER_PATH);
+    if (strncmp(path, STORAGE_USER_PATH, n) == 0 && path[n] == '/') {
+        return true;
+    }
+    n = strlen(STORAGE_ASSETS_PATH);
+    return strncmp(path, STORAGE_ASSETS_PATH, n) == 0 && path[n] == '/';
+}
+
+void storage_recover_bak(const char *path)
+{
+    if (!path || !path[0]) {
+        return;
+    }
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        return;
+    }
+    char bak[160];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak)) {
+        return;
+    }
+    if (stat(bak, &st) == 0) {
+        if (rename(bak, path) == 0) {
+            ESP_LOGW(TAG, "recovered %s from %s", path, bak);
+        }
+    }
+}
+
+esp_err_t storage_write_atomic(const char *path, const void *data, size_t len)
+{
+    if (!path || !path[0] || (!data && len > 0)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char tmp[160];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        ESP_LOGE(TAG, "cannot open %s for write", tmp);
+        return ESP_FAIL;
+    }
+    bool ok = (len == 0 || fwrite(data, 1, len, f) == len)
+           && fflush(f) == 0
+           && ferror(f) == 0;
+    if (ok) {
+        fsync(fileno(f));
+    }
+    if (fclose(f) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        unlink(tmp);
+        return ESP_FAIL;
+    }
+
+    if (is_littlefs_path(path)) {
+        // LittleFS rename replaces an existing target atomically without unlinking first
+        if (rename(tmp, path) != 0) {
+            unlink(tmp);
+            return ESP_FAIL;
+        }
+        return ESP_OK;
+    }
+
+    // FAT does not allow rename over an existing file: move old -> .bak, swap new in, then drop .bak
+    char bak[160];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak)) {
+        unlink(tmp);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    struct stat st;
+    bool had_old = (stat(path, &st) == 0);
+    if (had_old) {
+        unlink(bak);
+        if (rename(path, bak) != 0) {
+            unlink(tmp);
+            return ESP_FAIL;
+        }
+    }
+    if (rename(tmp, path) != 0) {
+        if (had_old) {
+            rename(bak, path);
+        }
+        unlink(tmp);
+        return ESP_FAIL;
+    }
+    if (had_old) {
+        unlink(bak);
+    }
+    return ESP_OK;
 }

@@ -35,3 +35,14 @@ bool storage_nvs_was_erased(void);
  * @brief Return true if /user failed to mount on a non-blank partition (not auto-formatted).
  */
 bool storage_user_corrupt(void);
+
+/**
+ * @brief Atomically write `data` to `path` using a temp file, fflush+fsync+fclose check,
+ *        and safe rename (direct replace on LittleFS /user; .bak swap on FAT /sdcard).
+ */
+esp_err_t storage_write_atomic(const char *path, const void *data, size_t len);
+
+/**
+ * @brief If `path` is missing on FAT but `<path>.bak` exists from an interrupted save, restore it.
+ */
+void storage_recover_bak(const char *path);

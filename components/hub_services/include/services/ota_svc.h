@@ -23,6 +23,11 @@ bool ota_svc_is_running(void);
 bool ota_svc_is_updating(void);
 
 /**
+ * @brief Human-readable reason for the last OTA failure (or NULL if none).
+ */
+const char *ota_svc_last_error(void);
+
+/**
  * @brief Current 4-digit PIN required for browser uploads (rotates after failed attempts).
  */
 const char *ota_svc_code(void);

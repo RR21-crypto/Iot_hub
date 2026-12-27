@@ -91,3 +91,8 @@ esp_err_t wifi_svc_scan_start(void);
 int wifi_svc_scan_results(wifi_svc_ap_t *out, int max);
 
 void wifi_svc_get_status(wifi_svc_status_t *status);
+
+/**
+ * @brief Take any pending WiFi user alert (e.g. rollback after wrong password).
+ */
+bool wifi_svc_take_alert(char *buf, size_t len);

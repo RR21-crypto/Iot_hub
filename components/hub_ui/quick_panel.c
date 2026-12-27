@@ -17,6 +17,7 @@
 #include "ui/ridge.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
+#include "ui/hub_shell.h"
 #include "ui/notif_shade.h"
 #include "ui/quick_panel.h"
 
@@ -64,9 +65,12 @@ static lv_obj_t *sys_value[4];
 static lv_obj_t *sheet;         // expanded One UI-style popup card, NULL when closed
 static lv_obj_t *sheet_sw_lbl;  // mutated in place on switch toggles (no flash)
 static lv_obj_t *sheet_info_lbl;
+static lv_obj_t *sheet_sd_btn;
+static lv_obj_t *sheet_sd_btn_lbl;
 static lv_obj_t *sheet_nets;    // networks in the WiFi card
 static enum { SCAN_WANTED, SCAN_RUNNING, SCAN_DONE } sheet_scan;
 static int sheet_tile = -1;
+static bool sd_mounting;
 static lv_timer_t *refresh_timer;
 static bool is_open;
 
@@ -195,6 +199,15 @@ void quick_panel_close(void)
     curtain(0);
 }
 
+void quick_panel_back(void)
+{
+    if (sheet) {
+        sheet_close();
+    } else {
+        quick_panel_close();
+    }
+}
+
 bool quick_panel_is_open(void)
 {
     return is_open;
@@ -218,7 +231,7 @@ static void panel_gesture(lv_event_t *e)
 static void open_settings_topic(const char *topic)
 {
     ui_settings_request_page(topic);
-    quick_panel_close();
+    hub_shell_close_overlays();
     for (size_t i = 0; i < app_registry_count(); i++) {
         if (lv_strcmp(app_registry_get(i)->name, "Settings") == 0) {
             if (app_sm_get_state() == APP_STATE_APP) {
@@ -237,6 +250,8 @@ static void sheet_close(void)
         sheet = NULL;
         sheet_sw_lbl = NULL;
         sheet_info_lbl = NULL;
+        sheet_sd_btn = NULL;
+        sheet_sd_btn_lbl = NULL;
         sheet_nets = NULL;
         sheet_tile = -1;
     }
@@ -323,6 +338,17 @@ static void sheet_scan_try(void)
     }
 }
 
+static char open_net_ssid[WIFI_SVC_SSID_LEN];
+
+static void confirm_join_open_net(void *unused)
+{
+    (void)unused;
+    if (open_net_ssid[0]) {
+        wifi_svc_connect(open_net_ssid, "");
+        sheet_update_wifi();
+    }
+}
+
 static void net_clicked(lv_event_t *e)
 {
     lv_obj_t *row = lv_event_get_target_obj(e);
@@ -332,8 +358,10 @@ static void net_clicked(lv_event_t *e)
         lv_snprintf(topic, sizeof(topic), "wifi:%s", ssid);
         open_settings_topic(topic);
     } else {
-        wifi_svc_connect(ssid, "");
-        sheet_update_wifi();
+        lv_strlcpy(open_net_ssid, ssid, sizeof(open_net_ssid));
+        char msg[96];
+        lv_snprintf(msg, sizeof(msg), "Join open network \"%s\" without a password?", open_net_ssid);
+        ui_confirm("Join open WiFi?", msg, "Join", false, confirm_join_open_net, NULL);
     }
 }
 
@@ -440,14 +468,61 @@ static void sheet_beep_clicked(lv_event_t *e)
     ui_sound_beep(1);
 }
 
+static const char *sd_friendly_text(sd_state_t st)
+{
+    switch (st) {
+    case SD_STATE_MOUNTED:
+    case SD_STATE_BUSY:        return "Card ready";
+    case SD_STATE_EJECTED:     return "Card can be removed";
+    case SD_STATE_NO_CARD:     return "No card";
+    case SD_STATE_NEEDS_FAT32: return "Needs FAT32 format";
+    default:                   return "Card cannot be read";
+    }
+}
+
+static void sheet_update_sd(void)
+{
+    if (sheet_tile != SD || !sheet_info_lbl) {
+        return;
+    }
+    sd_status_t sd;
+    sd_svc_get_status(&sd);
+    bool mounted = sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY;
+    char text[64];
+    if (sd_mounting && !mounted) {
+        lv_snprintf(text, sizeof(text), "Mounting...");
+    } else if (mounted && sd.total_bytes > 0) {
+        unsigned free_x10 = (unsigned)(sd.free_bytes * 10 >> 30);
+        unsigned total_x10 = (unsigned)(sd.total_bytes * 10 >> 30);
+        lv_snprintf(text, sizeof(text), "Card ready\n%u.%u GB free of %u.%u GB",
+                    free_x10 / 10, free_x10 % 10, total_x10 / 10, total_x10 % 10);
+    } else {
+        lv_snprintf(text, sizeof(text), "%s", sd_friendly_text(sd.state));
+    }
+    set_text(sheet_info_lbl, text);
+    if (sheet_sd_btn && sheet_sd_btn_lbl) {
+        bool active = mounted && !sd_mounting;
+        lv_obj_set_style_bg_color(sheet_sd_btn, lv_color_hex(active ? UI_COLOR_ACCENT : UI_COLOR_TRACK), 0);
+        lv_obj_set_style_text_color(sheet_sd_btn_lbl, active ? lv_color_white() : lv_color_hex(UI_COLOR_TEXT), 0);
+        set_text(sheet_sd_btn_lbl, sd_mounting ? "Mounting..."
+                                 : mounted     ? LV_SYMBOL_EJECT "  Eject card"
+                                               : LV_SYMBOL_REFRESH "  Mount card");
+    }
+}
+
 static void sheet_sd_action(lv_event_t *e)
 {
-    esp_err_t err = sd_svc_is_mounted() ? sd_svc_eject(false) : sd_svc_mount(false);
+    bool mounted = sd_svc_is_mounted();
+    if (!mounted) {
+        sd_mounting = true;
+    }
+    esp_err_t err = mounted ? sd_svc_eject(false) : sd_svc_mount(false);
     if (err != ESP_OK) {
+        sd_mounting = false;
         ui_toast_show("The card is busy, try again");
     }
+    sheet_update_sd();
     quick_panel_refresh();
-    lv_async_call(sheet_reopen_async, (void *)(intptr_t)SD);
 }
 
 static void sheet_look_clicked(lv_event_t *e)
@@ -527,6 +602,7 @@ static void sheet_open(int tile_id)
                         : tile_id == SOUND ? "Sound"
                                            : "Appearance";
     const char *details_topic = tile_id == WIFI  ? "wifi"
+                              : tile_id == BT    ? "bt"
                               : tile_id == SD    ? "storage"
                               : tile_id == SOUND ? "display"
                               : tile_id == NIGHT ? "display"
@@ -606,23 +682,15 @@ static void sheet_open(int tile_id)
         sheet_option_btn(body, LV_SYMBOL_VOLUME_MAX "  Test beep", on ? "Tap to hear" : "Unmute first",
                          false, sheet_beep_clicked, NULL);
     } else if (tile_id == SD) {
-        sd_status_t sd;
-        sd_svc_get_status(&sd);
-        bool mounted = sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY;
-        lv_obj_t *info = lv_label_create(body);
-        lv_obj_set_width(info, lv_pct(100));
-        lv_label_set_long_mode(info, LV_LABEL_LONG_MODE_WRAP);
-        lv_obj_set_style_text_font(info, &ui_font_16, 0);
-        lv_obj_set_style_text_color(info, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-        if (mounted && sd.total_bytes > 0) {
-            lv_label_set_text_fmt(info, "%u MB free of %u MB",
-                                  (unsigned)(sd.free_bytes / (1024 * 1024)),
-                                  (unsigned)(sd.total_bytes / (1024 * 1024)));
-        } else {
-            lv_label_set_text(info, sd_state_name(sd.state));
-        }
-        sheet_option_btn(body, mounted ? LV_SYMBOL_EJECT "  Eject card" : LV_SYMBOL_REFRESH "  Mount card",
-                         NULL, mounted, sheet_sd_action, NULL);
+        sheet_info_lbl = lv_label_create(body);
+        lv_obj_set_width(sheet_info_lbl, lv_pct(100));
+        lv_label_set_long_mode(sheet_info_lbl, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_style_text_font(sheet_info_lbl, &ui_font_16, 0);
+        lv_obj_set_style_text_color(sheet_info_lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+        sheet_sd_btn = sheet_option_btn(body, LV_SYMBOL_REFRESH "  Mount card",
+                                        NULL, false, sheet_sd_action, NULL);
+        sheet_sd_btn_lbl = lv_obj_get_child(sheet_sd_btn, 0);
+        sheet_update_sd();
     }
 
     // Footer: Details | Done
@@ -688,10 +756,16 @@ static void bt_clicked(lv_event_t *e)
 
 static void sd_clicked(lv_event_t *e)
 {
-    esp_err_t err = sd_svc_is_mounted() ? sd_svc_eject(false) : sd_svc_mount(false);
+    bool mounted = sd_svc_is_mounted();
+    if (!mounted) {
+        sd_mounting = true;
+    }
+    esp_err_t err = mounted ? sd_svc_eject(false) : sd_svc_mount(false);
     if (err != ESP_OK) {
+        sd_mounting = false;
         ui_toast_show("The card is busy, try again");
     }
+    quick_panel_refresh();
 }
 
 static void screen_off_clicked(lv_event_t *e)
@@ -736,7 +810,7 @@ static void plate_create(int id, lv_event_cb_t tap_cb, bool has_long_press)
     lv_obj_set_style_radius(obj, r->radius, 0);
     lv_obj_set_style_bg_color(obj, lv_color_hex(UI_COLOR_SURFACE), 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);      // until the picture is there
-    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
     if (tap_cb || has_long_press) {
         lv_obj_set_style_bg_color(obj, lv_color_white(), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(obj, LV_OPA_30, LV_STATE_PRESSED);
@@ -879,10 +953,11 @@ void quick_panel_apply_theme(void)
         return;
     }
     lv_obj_set_style_bg_color(panel, lv_color_hex(UI_COLOR_BG), 0);
-    lv_image_set_src(page_img, NULL);
     for (int i = 0; i < PLATES; i++) {
         lv_obj_set_style_bg_color(plate_obj[i], lv_color_hex(UI_COLOR_SURFACE), 0);
-        lv_obj_set_style_bg_opa(plate_obj[i], LV_OPA_COVER, 0);
+        if (!page_dsc) {
+            lv_obj_set_style_bg_opa(plate_obj[i], LV_OPA_COVER, 0);
+        }
         if (tiles[i].title) {
             lv_obj_set_style_text_color(tiles[i].title, lv_color_hex(UI_COLOR_TEXT), 0);
             lv_obj_set_style_text_color(tiles[i].state, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
@@ -908,21 +983,28 @@ static void refresh_sd(void)
     sd_svc_get_status(&sd);
     bool mounted = sd.state == SD_STATE_MOUNTED || sd.state == SD_STATE_BUSY;
     char text[48];
-    if (mounted && sd.total_bytes > 0) {
+    if (sd_mounting && !mounted) {
+        lv_snprintf(text, sizeof(text), "Mounting...");
+        lv_bar_set_value(sd_bar, 0, LV_ANIM_OFF);
+    } else if (mounted && sd.total_bytes > 0) {
         unsigned free_x10 = (unsigned)(sd.free_bytes * 10 >> 30), total_x10 = (unsigned)(sd.total_bytes * 10 >> 30);
         lv_snprintf(text, sizeof(text), "%u.%u GB free of %u.%u GB",
                     free_x10 / 10, free_x10 % 10, total_x10 / 10, total_x10 % 10);
         lv_bar_set_value(sd_bar, 100 - (int)(sd.free_bytes * 100 / sd.total_bytes), LV_ANIM_OFF);
     } else {
-        lv_snprintf(text, sizeof(text), "%s", mounted                             ? "Mounted"
-                                              : sd.state == SD_STATE_EJECTED     ? "Safe to remove"
-                                              : sd.state == SD_STATE_NO_CARD     ? "No card"
-                                              : sd.state == SD_STATE_NEEDS_FAT32 ? "Needs FAT32 format"
-                                                                                 : "Card cannot be read");
+        lv_snprintf(text, sizeof(text), "%s", sd_friendly_text(sd.state));
         lv_bar_set_value(sd_bar, 0, LV_ANIM_OFF);
     }
     tile_set(SD, mounted, text);
-    set_text(sd_btn_text, mounted ? LV_SYMBOL_EJECT "  Eject" : LV_SYMBOL_REFRESH "  Mount");
+    set_text(sd_btn_text, sd_mounting && !mounted ? "Mounting..."
+                        : mounted                 ? LV_SYMBOL_EJECT "  Eject"
+                                                  : LV_SYMBOL_REFRESH "  Mount");
+}
+
+void quick_panel_sd_changed(void)
+{
+    sd_mounting = false;
+    quick_panel_refresh();
 }
 
 static void refresh_system(void)
@@ -955,12 +1037,13 @@ void quick_panel_refresh(void)
     tile_set(WIFI, wifi.state != WIFI_SVC_OFF, wifi.state == WIFI_SVC_OFF         ? "Off"
                                                : wifi.state == WIFI_SVC_CONNECTED ? wifi.ssid
                                                : wifi.state == WIFI_SVC_NOT_SET   ? "Not set up"
+                                               : wifi.state == WIFI_SVC_FAILED    ? (wifi.fail_reason ? wifi.fail_reason : "Failed")
                                                                                   : "Connecting...");
     bt_svc_status_t bt;
     bt_svc_get_status(&bt);
-    tile_set(BT, bt.enabled, bt.hid_ready ? "HID ready" : bt.connected ? "Connected" : bt.enabled ? "Visible" : "Off");
+    tile_set(BT, bt.enabled, bt.connected ? "Connected" : bt.pairing ? "Pairing..." : bt.enabled ? "On" : "Off");
     refresh_sd();
-    tile_set(SCREEN_OFF, false, "Tap wake");
+    tile_set(SCREEN_OFF, false, "Tap to wake");
     bool sound = ui_sound_is_enabled();
     tile_set(SOUND, sound, sound ? "On" : "Muted");
     set_text(tiles[SOUND].icon, sound ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
@@ -971,5 +1054,7 @@ void quick_panel_refresh(void)
     if (sheet_tile == WIFI) {
         sheet_update_wifi();
         sheet_scan_try();
+    } else if (sheet_tile == SD) {
+        sheet_update_sd();
     }
 }

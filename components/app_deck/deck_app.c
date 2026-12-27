@@ -71,6 +71,8 @@ static struct {
     lv_obj_t *btn_setup_bt;
     lv_obj_t *lbl_setup_mqtt;
     lv_obj_t *ta_uri;
+    lv_obj_t *ta_user;
+    lv_obj_t *ta_pass;
     lv_obj_t *kb;
 } d;
 
@@ -86,7 +88,7 @@ static const key_preset_t key_presets[] = {
     { .cat = "PC Media",    .key = { .label = "Next track",   .sub = "Media",        .symbol = LV_SYMBOL_RIGHT,      .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_NEXT } },
     { .cat = "PC Media",    .key = { .label = "Previous",     .sub = "Media",        .symbol = LV_SYMBOL_LEFT,       .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_PREV } },
     { .cat = "PC Media",    .key = { .label = "Vol up",       .sub = "Volume",       .symbol = LV_SYMBOL_VOLUME_MAX, .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_UP } },
-    { .cat = "PC Media",    .key = { .label = "Vol down",     .sub = "Volume",       .symbol = LV_SYMBOL_DOWNLOAD,   .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN } },
+    { .cat = "PC Media",    .key = { .label = "Vol down",     .sub = "Volume",       .symbol = LV_SYMBOL_VOLUME_MID, .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_VOL_DN } },
     { .cat = "PC Media",    .key = { .label = "Mute audio",   .sub = "System",       .symbol = LV_SYMBOL_MUTE,       .kind = DECK_KEY_BLE_MEDIA, .media = BT_HID_MEDIA_MUTE } },
 
     { .cat = "PC Shortcut", .key = { .label = "Mute mic",     .sub = "Ctrl+Shift+M", .symbol = LV_SYMBOL_MUTE,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = 0x10 } },
@@ -97,13 +99,13 @@ static const key_preset_t key_presets[] = {
     { .cat = "PC Shortcut", .key = { .label = "Undo",         .sub = "Ctrl+Z",       .symbol = LV_SYMBOL_LEFT,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x1D } },
     { .cat = "PC Shortcut", .key = { .label = "Save",         .sub = "Ctrl+S",       .symbol = LV_SYMBOL_OK,         .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x16 } },
     { .cat = "PC Shortcut", .key = { .label = "Close tab",    .sub = "Ctrl+W",       .symbol = LV_SYMBOL_EYE_CLOSE,  .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x1A } },
-    { .cat = "PC Shortcut", .key = { .label = "Terminal",     .sub = "Ctrl+`",       .symbol = LV_SYMBOL_FILE,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x35 } },
+    { .cat = "PC Shortcut", .key = { .label = "Terminal",     .sub = "Ctrl+`",       .symbol = LV_SYMBOL_LIST,       .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL, .keycode = 0x35 } },
     { .cat = "PC Shortcut", .key = { .label = "Build",        .sub = "Ctrl+Shift+B", .symbol = LV_SYMBOL_SETTINGS,   .kind = DECK_KEY_BLE_KEY,   .mod = BT_HID_MOD_LCTRL | BT_HID_MOD_LSHIFT, .keycode = 0x05 } },
 
-    { .cat = "IoT MQTT",    .key = { .label = "Desk lamp",    .sub = "Off",          .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/lamp/cmd",   .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state" } },
-    { .cat = "IoT MQTT",    .key = { .label = "Lab fan",      .sub = "Off",          .symbol = LV_SYMBOL_REFRESH,    .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/fan/cmd",    .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state" } },
-    { .cat = "IoT MQTT",    .key = { .label = "Room light",   .sub = "Off",          .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/room/light/cmd",  .pub_payload = "TOGGLE", .state_topic = "anna/room/light/state" } },
-    { .cat = "IoT MQTT",    .key = { .label = "Power plug",   .sub = "Off",          .symbol = LV_SYMBOL_BELL,       .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Desk lamp",    .sub = "--",           .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/lamp/cmd",   .pub_payload = "TOGGLE", .state_topic = "anna/desk/lamp/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Lab fan",      .sub = "--",           .symbol = LV_SYMBOL_REFRESH,    .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/fan/cmd",    .pub_payload = "TOGGLE", .state_topic = "anna/desk/fan/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Room light",   .sub = "--",           .symbol = LV_SYMBOL_EYE_OPEN,   .kind = DECK_KEY_MQTT,      .pub_topic = "anna/room/light/cmd",  .pub_payload = "TOGGLE", .state_topic = "anna/room/light/state" } },
+    { .cat = "IoT MQTT",    .key = { .label = "Power plug",   .sub = "--",           .symbol = LV_SYMBOL_BELL,       .kind = DECK_KEY_MQTT,      .pub_topic = "anna/desk/solder/cmd", .pub_payload = "TOGGLE", .state_topic = "anna/desk/solder/state" } },
 };
 
 static bool state_is_on(const char *val)
@@ -174,7 +176,7 @@ static void style_key_state(int idx, const deck_key_t *dk)
                 lv_label_set_text(ku->sub, state_text);
             }
         } else if (ku->sub) {
-            lv_label_set_text(ku->sub, dk->sub[0] ? dk->sub : "Off");
+            lv_label_set_text(ku->sub, "--");
         }
     }
     if (lit) {
@@ -399,14 +401,22 @@ static void setup_bt_toggle(lv_event_t *e)
     refresh_setup();
 }
 
-static void setup_bt_forget(lv_event_t *e)
+static void confirm_bt_forget(void *unused)
 {
-    (void)e;
+    (void)unused;
     if (bt_svc_clear_bonds() == ESP_OK) {
         ui_toast_show("Paired PCs cleared");
     } else {
         ui_toast_show("Turn Bluetooth on first");
     }
+    refresh_setup();
+}
+
+static void setup_bt_forget(lv_event_t *e)
+{
+    (void)e;
+    ui_confirm("Forget all PCs?", "Remove all Bluetooth pairings?",
+               LV_SYMBOL_TRASH " Forget", true, confirm_bt_forget, NULL);
 }
 
 static void hide_setup_kb(void)
@@ -425,13 +435,25 @@ static void hide_setup_kb(void)
 static void setup_mqtt_save(lv_event_t *e)
 {
     (void)e;
-    const char *uri = lv_textarea_get_text(d.ta_uri);
+    const char *uri = d.ta_uri ? lv_textarea_get_text(d.ta_uri) : "";
+    const char *user = d.ta_user ? lv_textarea_get_text(d.ta_user) : "";
+    const char *pass = d.ta_pass ? lv_textarea_get_text(d.ta_pass) : "";
     if (!uri[0]) {
-        mqtt_svc_set_enabled(false);
-        ui_toast_show("MQTT turned off");
+        esp_err_t err = mqtt_svc_set_enabled(false);
+        ui_toast_show(err == ESP_OK ? "MQTT turned off" : "Could not save MQTT");
+    } else if (strncmp(uri, "mqtt://", 7) != 0 && strncmp(uri, "mqtts://", 8) != 0) {
+        ui_toast_show("URI must start with mqtt:// or mqtts://");
+        return;
     } else {
-        mqtt_svc_set_config(uri, "", "", true);
-        ui_toast_show("MQTT broker saved");
+        esp_err_t err = mqtt_svc_set_config(uri, user, pass, true);
+        if (err == ESP_OK) {
+            ui_toast_show("MQTT settings saved");
+            if (d.ta_pass) {
+                ui_textarea_set(d.ta_pass, "", 0);
+            }
+        } else {
+            ui_toast_show("Could not save MQTT settings");
+        }
     }
     hide_setup_kb();
     refresh_setup();
@@ -445,13 +467,20 @@ static void setup_mqtt_off(lv_event_t *e)
     refresh_setup();
 }
 
-static void setup_reset_clicked(lv_event_t *e)
+static void confirm_reset_defaults(void *unused)
 {
-    (void)e;
+    (void)unused;
     ui_sound_beep(1);
     deck_profiles_reset_defaults();
     d.profile_idx = 0;
     ui_toast_show("Deck reset to built-in presets");
+}
+
+static void setup_reset_clicked(lv_event_t *e)
+{
+    (void)e;
+    ui_confirm("Reset Stream Deck?", "Replace all your profiles with the built-in presets?",
+               "Reset", true, confirm_reset_defaults, NULL);
 }
 
 static void setup_export_sd_clicked(lv_event_t *e)
@@ -465,9 +494,34 @@ static void setup_export_sd_clicked(lv_event_t *e)
     }
 }
 
-static void uri_clicked(lv_event_t *e)
+static void confirm_import_sd(void *unused)
+{
+    (void)unused;
+    ui_sound_beep(1);
+    esp_err_t err = deck_profiles_import_sd();
+    if (err == ESP_OK) {
+        d.profile_idx = 0;
+        ui_toast_show("Imported profiles from MicroSD");
+    } else if (err == ESP_ERR_NOT_FOUND) {
+        ui_toast_show("No valid deck.json found on MicroSD");
+    } else {
+        ui_toast_show("Mount MicroSD first to import");
+    }
+}
+
+static void setup_import_sd_clicked(lv_event_t *e)
 {
     (void)e;
+    ui_confirm("Import from MicroSD?", "Replace your current profiles with /sdcard/anna/deck.json?",
+               "Import", false, confirm_import_sd, NULL);
+}
+
+static void mqtt_field_clicked(lv_event_t *e)
+{
+    lv_obj_t *ta = lv_event_get_current_target_obj(e);
+    if (d.kb && ta) {
+        ui_keyboard_set_textarea(d.kb, ta);
+    }
     if (d.card_bt) {
         lv_obj_add_flag(d.card_bt, LV_OBJ_FLAG_HIDDEN);
     }
@@ -501,9 +555,9 @@ static void preset_picked(lv_event_t *e)
     lv_async_call(return_deck_async, NULL);
 }
 
-static void clear_key_clicked(lv_event_t *e)
+static void confirm_clear_key(void *unused)
 {
-    (void)e;
+    (void)unused;
     deck_key_t empty = {
         .label = "Add key",
         .sub = "",
@@ -515,6 +569,13 @@ static void clear_key_clicked(lv_event_t *e)
         ui_toast_show("Key cleared");
     }
     lv_async_call(return_deck_async, NULL);
+}
+
+static void clear_key_clicked(lv_event_t *e)
+{
+    (void)e;
+    ui_confirm("Clear key?", "Remove the action from this key?",
+               "Clear", true, confirm_clear_key, NULL);
 }
 
 /* ---------- views ---------- */
@@ -547,9 +608,9 @@ static void prof_select_clicked(lv_event_t *e)
     lv_async_call(return_deck_async, NULL);
 }
 
-static void prof_delete_clicked(lv_event_t *e)
+static void confirm_prof_delete(void *arg)
 {
-    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    int idx = (int)(intptr_t)arg;
     ui_sound_beep(1);
     if (deck_profiles_delete(idx) == ESP_OK) {
         if (idx < d.profile_idx) {
@@ -563,6 +624,23 @@ static void prof_delete_clicked(lv_event_t *e)
     } else {
         ui_toast_show("Keep at least 1 profile");
     }
+}
+
+static void prof_delete_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    const deck_profile_t *p = deck_profiles_get(idx);
+    if (!p) {
+        return;
+    }
+    if (deck_profiles_count() <= 1) {
+        ui_toast_show("Keep at least 1 profile");
+        return;
+    }
+    char msg[80];
+    snprintf(msg, sizeof(msg), "Delete profile \"%s\"?", p->name);
+    ui_confirm("Delete profile?", msg, LV_SYMBOL_TRASH " Delete", true,
+               confirm_prof_delete, (void *)(intptr_t)idx);
 }
 
 static void prof_kb_save(lv_event_t *e)
@@ -629,14 +707,11 @@ static void open_prof_name_editor(int prof_idx)
     d.ta_prof = lv_textarea_create(card);
     lv_obj_set_width(d.ta_prof, lv_pct(100));
     lv_textarea_set_one_line(d.ta_prof, true);
-    lv_textarea_set_max_length(d.ta_prof, 18);
     lv_textarea_set_placeholder_text(d.ta_prof, "e.g. Gaming, Room, Work");
-    if (prof_idx >= 0) {
-        const deck_profile_t *p = deck_profiles_get(prof_idx);
-        if (p) {
-            lv_textarea_set_text(d.ta_prof, p->name);
-        }
-    }
+    lv_obj_set_style_bg_color(d.ta_prof, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_prof, lv_color_hex(UI_COLOR_TEXT), 0);
+    const deck_profile_t *p = prof_idx >= 0 ? deck_profiles_get(prof_idx) : NULL;
+    ui_textarea_set(d.ta_prof, p ? p->name : "", 18);
 
     lv_obj_t *r = lv_obj_create(card);
     lv_obj_remove_style_all(r);
@@ -902,11 +977,40 @@ static void show_setup(void)
     d.ta_uri = lv_textarea_create(c_mq);
     lv_obj_set_width(d.ta_uri, lv_pct(100));
     lv_textarea_set_one_line(d.ta_uri, true);
-    lv_textarea_set_placeholder_text(d.ta_uri, "mqtt://192.168.1.10:1883");
+    lv_textarea_set_placeholder_text(d.ta_uri, "mqtt://host:1883");
+    lv_obj_set_style_bg_color(d.ta_uri, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_uri, lv_color_hex(UI_COLOR_TEXT), 0);
     if (mq.uri[0]) {
-        lv_textarea_set_text(d.ta_uri, mq.uri);
+        ui_textarea_set(d.ta_uri, mq.uri, 0);
     }
-    lv_obj_add_event_cb(d.ta_uri, uri_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(d.ta_uri, mqtt_field_clicked, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *cred = lv_obj_create(c_mq);
+    lv_obj_remove_style_all(cred);
+    lv_obj_set_size(cred, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(cred, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(cred, 8, 0);
+    lv_obj_remove_flag(cred, LV_OBJ_FLAG_CLICKABLE);
+
+    d.ta_user = lv_textarea_create(cred);
+    lv_obj_set_flex_grow(d.ta_user, 1);
+    lv_textarea_set_one_line(d.ta_user, true);
+    lv_textarea_set_placeholder_text(d.ta_user, "User (keep)");
+    lv_obj_set_style_bg_color(d.ta_user, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_user, lv_color_hex(UI_COLOR_TEXT), 0);
+    if (mq.user[0]) {
+        ui_textarea_set(d.ta_user, mq.user, 0);
+    }
+    lv_obj_add_event_cb(d.ta_user, mqtt_field_clicked, LV_EVENT_CLICKED, NULL);
+
+    d.ta_pass = lv_textarea_create(cred);
+    lv_obj_set_flex_grow(d.ta_pass, 1);
+    lv_textarea_set_one_line(d.ta_pass, true);
+    lv_textarea_set_password_mode(d.ta_pass, true);
+    lv_textarea_set_placeholder_text(d.ta_pass, "Pass (keep)");
+    lv_obj_set_style_bg_color(d.ta_pass, lv_color_hex(ui_palette()->editor_bg), 0);
+    lv_obj_set_style_text_color(d.ta_pass, lv_color_hex(UI_COLOR_TEXT), 0);
+    lv_obj_add_event_cb(d.ta_pass, mqtt_field_clicked, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *r2 = lv_obj_create(c_mq);
     lv_obj_remove_style_all(r2);
@@ -928,10 +1032,14 @@ static void show_setup(void)
     lv_obj_remove_style_all(r3);
     lv_obj_set_size(r3, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(r3, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(r3, 10, 0);
+    lv_obj_set_style_pad_column(r3, 8, 0);
     lv_obj_remove_flag(r3, LV_OBJ_FLAG_CLICKABLE);
-    small_btn(r3, "Export to SD", setup_export_sd_clicked);
-    lv_obj_t *b_rst = small_btn(r3, "Reset Defaults", setup_reset_clicked);
+    small_btn(r3, "Export SD", setup_export_sd_clicked);
+    small_btn(r3, "Import SD", setup_import_sd_clicked);
+
+    lv_obj_t *b_rst = small_btn(c_pr, "Reset Defaults", setup_reset_clicked);
+    lv_obj_set_flex_grow(b_rst, 0);
+    lv_obj_set_width(b_rst, lv_pct(100));
     lv_obj_set_style_bg_color(b_rst, lv_color_hex(UI_COLOR_TRACK), 0);
     lv_obj_set_style_text_color(b_rst, lv_color_hex(UI_COLOR_TEXT), 0);
 
@@ -953,6 +1061,9 @@ static void show_deck(void)
     d.card_bt = NULL;
     d.card_presets = NULL;
     d.lbl_setup_bt = NULL;
+    d.ta_uri = NULL;
+    d.ta_user = NULL;
+    d.ta_pass = NULL;
     d.kb = NULL;
     memset(d.keys, 0, sizeof(d.keys));
 
@@ -1037,7 +1148,7 @@ static void show_deck(void)
                 lv_obj_align(icon, LV_ALIGN_TOP_LEFT, 0, 0);
                 lv_obj_align(title, LV_ALIGN_BOTTOM_LEFT, 0, -18);
                 sub = lv_label_create(card);
-                lv_label_set_text(sub, dk->sub[0] ? dk->sub : "Off");
+                lv_label_set_text(sub, "--");
                 lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
                 lv_obj_set_width(sub, KEY_W - 28);
                 lv_obj_set_style_text_font(sub, &ui_font_14, 0);
@@ -1132,7 +1243,8 @@ static void deck_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
     show_deck();
-    ESP_LOGI(TAG, "opened profile '%s'", deck_profiles_get(d.profile_idx)->name);
+    const deck_profile_t *cur = deck_profiles_get(d.profile_idx);
+    ESP_LOGI(TAG, "opened profile '%s'", cur ? cur->name : "none");
 }
 
 static void deck_destroy(void)
@@ -1204,6 +1316,11 @@ static void deck_event(hub_event_id_t event, int arg)
     }
 }
 
+static void deck_tick(void)
+{
+    refresh_pc_stats();
+}
+
 HUB_APP_ICON(app_icon, deck);
 
 static const app_desc_t deck_app = {
@@ -1212,9 +1329,11 @@ static const app_desc_t deck_app = {
     .icon_img = &app_icon,
     .color = 0x1D3C48,
     .order = 5,
+    .handles_theme = true,
     .create = deck_create,
     .destroy = deck_destroy,
     .on_back = deck_back,
+    .on_tick = deck_tick,
     .on_event = deck_event,
 };
 HUB_REGISTER_APP(deck_app);

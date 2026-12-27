@@ -43,9 +43,14 @@ esp_err_t store_svc_init(void);
 int store_svc_list_packs(store_pack_t *out, int max_count);
 
 /**
- * @brief Install a pack by id (writes to .tmp, verifies SHA-256, atomic rename, activates pack)
+ * @brief Install a pack by id (writes to .tmp, verifies SHA-256, atomic rename, merges into Stream Deck)
  */
 esp_err_t store_svc_install_pack(const char *id);
+
+/**
+ * @brief Number of Stream Deck profiles added by the last successful store_svc_install_pack()
+ */
+int store_svc_last_added(void);
 
 /**
  * @brief Delete an installed pack and genuinely reclaim flash space

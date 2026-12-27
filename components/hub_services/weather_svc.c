@@ -47,6 +47,7 @@ static int result_count;
 static char search_query[64];
 
 static volatile bool busy;          // one network task at a time
+static bool refresh_pending;        // guarded by lock: refresh asked while search was running
 
 /* ---------- descriptions ---------- */
 
@@ -155,6 +156,21 @@ static void make_name(char *out, size_t len, const char *city, const char *regio
         snprintf(out, len, "%s", city);
     }
 }
+
+static void make_search_name(char *out, size_t len, const char *city, const char *region, const char *country)
+{
+    bool has_r = region[0] && strcmp(city, region) != 0;
+    bool has_c = country[0] && strcmp(city, country) != 0 && (!has_r || strcmp(region, country) != 0);
+    if (has_r && has_c) {
+        snprintf(out, len, "%s, %s, %s", city, region, country);
+    } else if (has_r) {
+        snprintf(out, len, "%s, %s", city, region);
+    } else if (has_c) {
+        snprintf(out, len, "%s, %s", city, country);
+    } else {
+        snprintf(out, len, "%s", city);
+    }
+}
 #pragma GCC diagnostic pop
 
 static int wday_of(const char *date)
@@ -233,6 +249,9 @@ static bool parse_forecast(const char *json, weather_t *out)
                 .wday = cJSON_IsString(date) ? wday_of(date->valuestring) : 0,
             };
         }
+        const cJSON *off = cJSON_GetObjectItem(root, "utc_offset_seconds");
+        out->has_utc_offset = cJSON_IsNumber(off);
+        out->utc_offset_s = out->has_utc_offset ? off->valueint : 0;
         out->fetched_us = esp_timer_get_time();
     }
     cJSON_Delete(root);
@@ -264,7 +283,8 @@ static void forecast_job(void *arg)
         weather_t fresh;
         ok = http_get(url, buf, BUF_SIZE) == ESP_OK && parse_forecast(buf, &fresh);
         portENTER_CRITICAL(&lock);
-        again = gen != location_gen;    // the user picked another place meanwhile
+        again = (gen != location_gen) || refresh_pending;    // user picked another place or asked to refresh
+        refresh_pending = false;
         if (!again) {
             if (ok) {
                 data = fresh;
@@ -304,9 +324,8 @@ static void search_job(void *arg)
                     break;
                 }
                 found[count] = (weather_location_t) { .lat = num(item, "latitude"), .lon = num(item, "longitude") };
-                char region[64];
-                snprintf(region, sizeof(region), "%s", str(item, "admin1")[0] ? str(item, "admin1") : str(item, "country"));
-                make_name(found[count].name, sizeof(found[count].name), str(item, "name"), region);
+                make_search_name(found[count].name, sizeof(found[count].name),
+                                 str(item, "name"), str(item, "admin1"), str(item, "country"));
                 count++;
             }
             cJSON_Delete(root);
@@ -318,19 +337,43 @@ static void search_job(void *arg)
         free(buf);
     }
     ESP_LOGI(TAG, "search \"%s\": %d result(s)", search_query, count);
-    busy = false;
+    bool run_refresh = false;
+    portENTER_CRITICAL(&lock);
+    if (refresh_pending) {
+        refresh_pending = false;
+        run_refresh = true;
+    } else {
+        busy = false;
+    }
+    portEXIT_CRITICAL(&lock);
     hub_events_post(HUB_EVT_WEATHER_SEARCH_DONE, count);
+    if (run_refresh && net_worker_submit(forecast_job, NULL) != ESP_OK) {
+        portENTER_CRITICAL(&lock);
+        busy = false;
+        portEXIT_CRITICAL(&lock);
+    }
 }
 
-static esp_err_t submit_job(net_worker_job_fn_t fn)
+static esp_err_t submit_job(net_worker_job_fn_t fn, bool queue_refresh_if_busy)
 {
+    portENTER_CRITICAL(&lock);
     if (busy) {
+        if (queue_refresh_if_busy) {
+            refresh_pending = true;
+        }
+        portEXIT_CRITICAL(&lock);
         return ESP_ERR_INVALID_STATE;
     }
     busy = true;
+    if (queue_refresh_if_busy) {
+        refresh_pending = false;
+    }
+    portEXIT_CRITICAL(&lock);
     esp_err_t err = net_worker_submit(fn, NULL);
     if (err != ESP_OK) {
+        portENTER_CRITICAL(&lock);
         busy = false;
+        portEXIT_CRITICAL(&lock);
     }
     return err;
 }
@@ -358,8 +401,8 @@ esp_err_t weather_svc_init(void)
 
 esp_err_t weather_svc_refresh(void)
 {
-    esp_err_t err = submit_job(forecast_job);
-    return err == ESP_ERR_INVALID_STATE ? ESP_OK : err;     // already running is fine
+    esp_err_t err = submit_job(forecast_job, true);
+    return err == ESP_ERR_INVALID_STATE ? ESP_OK : err;     // queued or already running
 }
 
 bool weather_svc_get(weather_t *out)
@@ -414,7 +457,7 @@ esp_err_t weather_svc_search(const char *query)
         return ESP_ERR_INVALID_STATE;
     }
     snprintf(search_query, sizeof(search_query), "%s", query);
-    return submit_job(search_job);
+    return submit_job(search_job, false);
 }
 
 int weather_svc_search_results(weather_location_t *out, int max)

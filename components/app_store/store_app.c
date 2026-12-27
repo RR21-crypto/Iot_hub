@@ -190,6 +190,23 @@ static lv_obj_t *item_card_create(lv_obj_t *parent, uint32_t badge_color, const 
 
 /* ---------- Tab 1: Content Packs ---------- */
 
+static char pending_pack_id[STORE_ID_LEN];
+
+static void confirm_pack_delete(void *unused)
+{
+    (void)unused;
+    if (!pending_pack_id[0]) {
+        return;
+    }
+    ui_sound_beep(1);
+    if (store_svc_delete_pack(pending_pack_id) == ESP_OK) {
+        ui_toast_show("Pack removed from Stream Deck");
+    } else {
+        ui_toast_show("Could not delete pack");
+    }
+    schedule_rebuild();
+}
+
 static void pack_btn_clicked(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -197,19 +214,24 @@ static void pack_btn_clicked(lv_event_t *e)
         return;
     }
     const store_pack_t *p = &s.packs[idx];
-    ui_sound_beep(1);
     if (p->installed) {
-        if (store_svc_delete_pack(p->id) == ESP_OK) {
-            ui_toast_show("Pack deleted — flash freed");
-        } else {
-            ui_toast_show("Could not delete pack");
-        }
+        strlcpy(pending_pack_id, p->id, sizeof(pending_pack_id));
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Remove \"%s\" from Stream Deck?", p->name);
+        ui_confirm("Delete pack?", msg, LV_SYMBOL_TRASH " Delete", true, confirm_pack_delete, NULL);
+        return;
+    }
+    ui_sound_beep(1);
+    esp_err_t err = store_svc_install_pack(p->id);
+    if (err == ESP_OK) {
+        int added = store_svc_last_added();
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Added %d profile%s to Stream Deck", added, added == 1 ? "" : "s");
+        ui_toast_show(msg);
+    } else if (err == ESP_ERR_NO_MEM) {
+        ui_toast_show("Stream Deck is full (max 6 profiles)");
     } else {
-        if (store_svc_install_pack(p->id) == ESP_OK) {
-            ui_toast_show("Installed & active in Stream Deck");
-        } else {
-            ui_toast_show("Install failed (SHA-256 check)");
-        }
+        ui_toast_show("Install failed (SHA-256 check)");
     }
     schedule_rebuild();
 }
@@ -255,7 +277,7 @@ static void app_toggle_clicked(lv_event_t *e)
     if (store_svc_set_app_hidden(app->name, !hidden) == ESP_OK) {
         char msg[64];
         snprintf(msg, sizeof(msg), "%s %s Home",
-                 app->name, hidden ? "restored to" : "removed from");
+                 app->name, hidden ? "restored to" : "hidden from");
         ui_toast_show(msg);
     }
     schedule_rebuild();
@@ -266,7 +288,7 @@ static void render_apps(void)
     lv_obj_t *hint = lv_label_create(s.list);
     lv_obj_set_width(hint, lv_pct(100));
     lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
-    lv_label_set_text(hint, "Tip: long-press any icon on Home to remove it, or toggle apps here.");
+    lv_label_set_text(hint, "Tip: long-press any icon on Home to hide it, or toggle apps here.");
     lv_obj_set_style_text_font(hint, &ui_font_14, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
 
@@ -279,8 +301,8 @@ static void render_apps(void)
         bool hidden = store_svc_app_hidden(app->name);
         item_card_create(s.list, app->color, app->icon ? app->icon : LV_SYMBOL_FILE,
                          app->name, hidden ? "Hidden from Home" : "Shown on Home",
-                         hidden ? "Restore" : "Remove",
-                         hidden, !hidden,
+                         hidden ? "Restore" : "Hide",
+                         hidden, false,
                          app_toggle_clicked, (void *)(intptr_t)i);
     }
 }
@@ -298,31 +320,47 @@ static void edition_worker(void *arg)
         esp_restart();
     } else {
         ESP_LOGW(TAG, "edition install failed: %s", esp_err_to_name(err));
+        hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
     }
     vTaskDelete(NULL);
 }
 
-static void edition_install_clicked(lv_event_t *e)
+static void confirm_edition_install(void *unused)
 {
-    int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (edition_busy || !s.editions || idx < 0 || idx >= s.edition_count) {
+    (void)unused;
+    if (edition_busy || ota_svc_is_updating() || !edition_path[0]) {
+        ui_toast_show("An update is already running");
         return;
     }
     edition_busy = true;
-    strlcpy(edition_path, s.editions[idx].path, sizeof(edition_path));
     ui_sound_beep(1);
-    ui_toast_show("Verifying .aota signature...");
+    ui_toast_show("Verifying update...");
     if (xTaskCreate(edition_worker, "edition_ota", 8192, NULL, 5, NULL) != pdPASS) {
         edition_busy = false;
         ui_toast_show("Not enough RAM for installer");
     }
 }
 
+static void edition_install_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (edition_busy || ota_svc_is_updating() || !s.editions || idx < 0 || idx >= s.edition_count) {
+        if (edition_busy || ota_svc_is_updating()) {
+            ui_toast_show("An update is already running");
+        }
+        return;
+    }
+    strlcpy(edition_path, s.editions[idx].path, sizeof(edition_path));
+    char msg[112];
+    snprintf(msg, sizeof(msg), "Install \"%s\"? The hub will restart after verification.", s.editions[idx].name);
+    ui_confirm("Install firmware?", msg, "Install", false, confirm_edition_install, NULL);
+}
+
 static void render_editions(void)
 {
     const esp_app_desc_t *desc = esp_app_get_description();
     char cur_sub[80];
-    snprintf(cur_sub, sizeof(cur_sub), "v%s  ·  ECDSA P-256 signed", desc->version);
+    snprintf(cur_sub, sizeof(cur_sub), "v%s  ·  Verified", desc->version);
     item_card_create(s.list, 0x4F8446, LV_SYMBOL_OK, "Anna Hub OS", cur_sub,
                      "Running", false, false, NULL, NULL);
 
@@ -330,7 +368,7 @@ static void render_editions(void)
     for (int i = 0; i < s.edition_count; i++) {
         char sz[24], sub[64];
         fmt_bytes(sz, sizeof(sz), s.editions[i].size_bytes);
-        snprintf(sub, sizeof(sub), "%s  ·  on MicroSD  ·  .aota", sz);
+        snprintf(sub, sizeof(sub), "%s  ·  on MicroSD", sz);
         item_card_create(s.list, 0x3585AD, LV_SYMBOL_DOWNLOAD, s.editions[i].name, sub,
                          edition_busy ? "Busy" : "Install", true, false,
                          edition_install_clicked, (void *)(intptr_t)i);
@@ -343,7 +381,7 @@ static void render_editions(void)
         lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(lbl, &ui_font_14, 0);
         lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-        lv_label_set_text(lbl, "Put signed .aota editions in /sdcard/anna/firmware/ to install offline.");
+        lv_label_set_text(lbl, "Put signed updates in anna/firmware on MicroSD to install offline.");
     }
 
     // Browser WiFi OTA info card
@@ -385,6 +423,7 @@ static void render_content(void)
     if (!s.list) {
         return;
     }
+    int32_t saved_y = lv_obj_get_scroll_y(s.list);
     uint32_t sheet_col = motion_scroller_bg_color();
     lv_obj_t *sheet = lv_obj_get_parent(s.list);
     if (sheet) {
@@ -400,6 +439,10 @@ static void render_content(void)
     } else {
         render_editions();
     }
+    if (saved_y > 0) {
+        lv_obj_update_layout(s.list);
+        lv_obj_scroll_to_y(s.list, saved_y, LV_ANIM_OFF);
+    }
     refresh_storage_strip();
 }
 
@@ -410,6 +453,7 @@ static void tab_clicked(lv_event_t *e)
         return;
     }
     s.tab = next;
+    lv_obj_scroll_to_y(s.list, 0, LV_ANIM_OFF);
     ui_sound_beep(1);
     render_content();
 }
@@ -454,7 +498,7 @@ static void store_create(lv_obj_t *parent)
     lv_obj_set_flex_flow(s.list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(s.list, 10, 0);
     lv_obj_set_style_pad_hor(s.list, 10, 0);
-    lv_obj_set_style_pad_bottom(s.list, 10, 0);
+    lv_obj_set_style_pad_bottom(s.list, 24, 0);
 
     // Bottom storage strip
     s.strip = lv_obj_create(parent);
@@ -514,6 +558,7 @@ static const app_desc_t store_app = {
     .icon_img = &app_icon,
     .color = 0x3585AD,
     .order = 60,
+    .handles_theme = true,
     .create = store_create,
     .destroy = store_destroy,
     .on_event = store_event,

@@ -35,6 +35,8 @@ typedef struct {
     float today_max;
     float today_min;
     weather_day_t days[WEATHER_FORECAST_DAYS];     // the next days, tomorrow first
+    int utc_offset_s;       // Open-Meteo utc_offset_seconds (for automatic time zone)
+    bool has_utc_offset;
     int64_t fetched_us;     // esp_timer time of the fetch
 } weather_t;
 

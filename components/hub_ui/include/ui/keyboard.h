@@ -15,3 +15,8 @@
  *              symbol the key sends LV_EVENT_READY to the keyboard.
  */
 lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const char *enter);
+
+/**
+ * @brief Redirect an existing keyboard to type into a different textarea
+ */
+void ui_keyboard_set_textarea(lv_obj_t *kb, lv_obj_t *textarea);

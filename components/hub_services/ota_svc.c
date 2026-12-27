@@ -6,8 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_app_desc.h"
 #include "esp_check.h"
@@ -85,11 +87,12 @@ static pin_result_t verify_pin_query(httpd_req_t *req)
         return PIN_LOCKED;
     }
 
-    char query[320], value[8];
-    bool match = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK
-                 && httpd_query_key_value(query, "code", value, sizeof(value)) == ESP_OK
-                 && strlen(value) == 4
-                 && ct_equal_4(value, pin_code);
+    char query[320], value[8] = { 0 };
+    bool has_val = (httpd_req_get_hdr_value_str(req, "X-Anna-Pin", value, sizeof(value)) == ESP_OK);
+    if (!has_val && httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        has_val = (httpd_query_key_value(query, "code", value, sizeof(value)) == ESP_OK);
+    }
+    bool match = has_val && strlen(value) == 4 && ct_equal_4(value, pin_code);
     if (match) {
         pin_failures = 0;
         return PIN_OK;
@@ -232,9 +235,9 @@ static const char page_fmt[] =
     "s=document.getElementById('s'),p=document.getElementById('p');p.value=0;"
     "if(!f){s.textContent='Choose a signed .aota file first';return}"
     "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
-    "fetch('/check?code='+c).then(function(r){if(r.status===429){s.textContent='Locked 30s. Check new PIN.';return}"
+    "fetch('/check',{headers:{'X-Anna-Pin':c}}).then(function(r){if(r.status===429){s.textContent='Locked 30s. Check new PIN.';return}"
     "if(!r.ok){s.textContent='Wrong PIN.';return}"
-    "var x=new XMLHttpRequest();x.open('POST','/update?code='+c);"
+    "var x=new XMLHttpRequest();x.open('POST','/update');x.setRequestHeader('X-Anna-Pin',c);"
     "x.upload.onprogress=function(e){p.value=e.loaded*100/e.total};"
     "x.onload=function(){s.textContent=x.responseText};x.onerror=function(){s.textContent='Connection failed'};"
     "s.textContent='Uploading...';x.send(f)})}"
@@ -243,13 +246,13 @@ static const char page_fmt[] =
     "if(!fs.length){s.textContent='Choose file(s) first';return}"
     "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
     "for(var i=0;i<fs.length;i++){s.textContent='Uploading '+fs[i].name+' ('+(i+1)+'/'+fs.length+')...';"
-    "var r=await fetch('/sd-upload?code='+c+'&dir='+d+'&name='+encodeURIComponent(fs[i].name),{method:'POST',body:fs[i]});"
+    "var r=await fetch('/sd-upload?dir='+d+'&name='+encodeURIComponent(fs[i].name),{method:'POST',headers:{'X-Anna-Pin':c},body:fs[i]});"
     "if(!r.ok){s.textContent=await r.text();return}}s.textContent='Uploaded '+fs.length+' file(s) to MicroSD!';}"
     "async function sendn(){var c=document.getElementById('c').value,t=document.getElementById('nt').value||'Phone',"
     "b=document.getElementById('nb').value,s=document.getElementById('ns');"
     "if(!b){s.textContent='Enter a message first';return}"
     "if(!/^[0-9]{4}$/.test(c)){s.textContent='Enter the 4-digit PIN first';return}"
-    "var r=await fetch('/notify?code='+c+'&title='+encodeURIComponent(t),{method:'POST',body:b});"
+    "var r=await fetch('/notify?title='+encodeURIComponent(t),{method:'POST',headers:{'X-Anna-Pin':c},body:b});"
     "s.textContent=r.ok?'Notification sent!':await r.text();}"
     "</script></body></html>";
 
@@ -278,6 +281,42 @@ static esp_err_t check_get(httpd_req_t *req)
 }
 
 static volatile bool updating;
+static SemaphoreHandle_t ota_mutex;
+static char last_err_msg[64];
+
+static void set_ota_err(const char *msg)
+{
+    strlcpy(last_err_msg, msg ? msg : "Update failed", sizeof(last_err_msg));
+}
+
+static bool ota_lock_try(void)
+{
+    if (!ota_mutex) {
+        ota_mutex = xSemaphoreCreateMutex();
+        if (!ota_mutex) {
+            return false;
+        }
+    }
+    if (xSemaphoreTake(ota_mutex, 0) != pdTRUE) {
+        return false;
+    }
+    updating = true;
+    last_err_msg[0] = '\0';
+    return true;
+}
+
+static void ota_unlock(void)
+{
+    updating = false;
+    if (ota_mutex) {
+        xSemaphoreGive(ota_mutex);
+    }
+}
+
+const char *ota_svc_last_error(void)
+{
+    return last_err_msg[0] ? last_err_msg : NULL;
+}
 
 static esp_err_t fail_http(httpd_req_t *req, const esp_partition_t *wipe_part, esp_ota_handle_t ota,
                            psa_hash_operation_t *hash_op, bool notify_ui,
@@ -294,6 +333,7 @@ static esp_err_t fail_http(httpd_req_t *req, const esp_partition_t *wipe_part, e
         invalidate_rejected_slot(wipe_part);
     }
     if (notify_ui) {
+        set_ota_err(msg);
         hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
     }
     httpd_resp_set_status(req, status);
@@ -400,12 +440,14 @@ static esp_err_t receive_update(httpd_req_t *req)
 
     if (esp_ota_end(ota) != ESP_OK) {
         invalidate_rejected_slot(part);
+        set_ota_err("Invalid firmware image");
         hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "Invalid ESP-IDF image.");
     }
     if (esp_ota_set_boot_partition(part) != ESP_OK) {
         invalidate_rejected_slot(part);
+        set_ota_err("Could not switch boot slot");
         hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
         return httpd_resp_send_500(req);
     }
@@ -420,9 +462,12 @@ static esp_err_t receive_update(httpd_req_t *req)
 
 static esp_err_t update_post(httpd_req_t *req)
 {
-    updating = true;
+    if (!ota_lock_try()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "An update is already running.");
+    }
     esp_err_t err = receive_update(req);    // restarts the board when the update is installed
-    updating = false;
+    ota_unlock();
     return err;
 }
 
@@ -444,6 +489,7 @@ static esp_err_t install_file(const char *path)
     bool sd_lease = false;
     if (is_sd_path(path)) {
         if (!sd_svc_io_begin()) {
+            set_ota_err("MicroSD card not available");
             ESP_LOGE(TAG, "SD not available for %s", path);
             return ESP_ERR_INVALID_STATE;
         }
@@ -460,12 +506,14 @@ static esp_err_t install_file(const char *path)
     esp_err_t err = ESP_FAIL;
 
     if (!part) {
+        set_ota_err("No update partition");
         err = ESP_ERR_NOT_FOUND;
         goto cleanup;
     }
 
     f = fopen(path, "rb");
     if (!f) {
+        set_ota_err("Cannot open update file");
         ESP_LOGE(TAG, "cannot open %s", path);
         err = ESP_ERR_NOT_FOUND;
         goto cleanup;
@@ -473,12 +521,14 @@ static esp_err_t install_file(const char *path)
 
     anna_ota_hdr_t hdr;
     if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
+        set_ota_err("Update file is too short");
         err = ESP_ERR_INVALID_SIZE;
         goto cleanup;
     }
 
     const char *err_msg = "Invalid package";
     if (!validate_header(&hdr, part->size, &err_msg)) {
+        set_ota_err(err_msg);
         ESP_LOGE(TAG, "%s: %s", path, err_msg);
         err = ESP_ERR_INVALID_ARG;
         goto cleanup;
@@ -529,6 +579,7 @@ static esp_err_t install_file(const char *path)
         goto cleanup;
     }
     if (!verify_signature(&hdr, computed_sha, &err_msg)) {
+        set_ota_err(err_msg);
         ESP_LOGE(TAG, "%s: %s", path, err_msg);
         err = ESP_ERR_INVALID_STATE;
         goto cleanup;
@@ -537,12 +588,15 @@ static esp_err_t install_file(const char *path)
     err = esp_ota_end(ota);
     ota = 0;
     if (err != ESP_OK) {
+        set_ota_err("Invalid firmware image");
         goto cleanup;
     }
     err = esp_ota_set_boot_partition(part);
     if (err == ESP_OK) {
         wrote_flash = false;
         ESP_LOGI(TAG, "verified %s and set boot partition %s", path, part->label);
+    } else {
+        set_ota_err("Could not switch boot slot");
     }
 
 cleanup:
@@ -562,14 +616,20 @@ cleanup:
     if (sd_lease) {
         sd_svc_io_end();
     }
+    if (err != ESP_OK && !last_err_msg[0]) {
+        set_ota_err("Update file failed");
+    }
     return err;
 }
 
 esp_err_t ota_svc_install_file(const char *path)
 {
-    updating = true;
+    if (!ota_lock_try()) {
+        set_ota_err("An update is already running");
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t err = install_file(path);
-    updating = false;
+    ota_unlock();
     return err;
 }
 
@@ -659,16 +719,36 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
     }
     if (f) {
         bool flush_ok = (err == ESP_OK) && (fflush(f) == 0) && (ferror(f) == 0);
+        if (flush_ok) {
+            fsync(fileno(f));
+        }
         if (fclose(f) != 0 || !flush_ok) {
             err = ESP_FAIL;
         }
     }
     free(buf);
     if (err == ESP_OK) {
-        unlink(dest);
-        if (rename(tmp, dest) != 0) {
-            unlink(tmp);
-            err = ESP_FAIL;
+        char bak[136];
+        snprintf(bak, sizeof(bak), "%s.bak", dest);
+        struct stat st;
+        bool had_old = (stat(dest, &st) == 0);
+        if (had_old) {
+            unlink(bak);
+            if (rename(dest, bak) != 0) {
+                unlink(tmp);
+                err = ESP_FAIL;
+            }
+        }
+        if (err == ESP_OK) {
+            if (rename(tmp, dest) != 0) {
+                if (had_old) {
+                    rename(bak, dest);
+                }
+                unlink(tmp);
+                err = ESP_FAIL;
+            } else if (had_old) {
+                unlink(bak);
+            }
         }
     } else {
         unlink(tmp);
@@ -680,14 +760,45 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
         return httpd_resp_sendstr(req, "SD write failed.");
     }
     ESP_LOGI(TAG, "uploaded %s (%d B) to MicroSD", dest, req->content_len);
-    hub_events_post(HUB_EVT_SD_CHANGED, SD_STATE_MOUNTED);
+    sd_svc_refresh_space();
     return httpd_resp_sendstr(req, "OK");
 }
 
+#define NOTIFY_Q_LEN    4
+typedef struct {
+    char title[28];
+    char body[200];
+} notify_msg_t;
+
 static portMUX_TYPE notify_lock = portMUX_INITIALIZER_UNLOCKED;
-static bool notify_pending;
-static char notify_title[28];
-static char notify_body[112];
+static notify_msg_t notify_q[NOTIFY_Q_LEN];
+static int notify_head;
+static int notify_count;
+
+static void sanitize_notify_body(char *s)
+{
+    size_t len = strlen(s);
+    // The body can be cut in the middle of a UTF-8 character: drop only an incomplete last one
+    size_t lead = len;
+    while (lead > 0 && ((unsigned char)s[lead - 1] & 0xC0) == 0x80) {
+        lead--;
+    }
+    if (lead > 0) {
+        unsigned char c = (unsigned char)s[lead - 1];
+        size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (len - (lead - 1) < need) {
+            len = lead - 1;
+        }
+    }
+    size_t w = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\n' || c == '\t' || c >= 0x20) {
+            s[w++] = (char)c;
+        }
+    }
+    s[w] = '\0';
+}
 
 static void url_decode_into(const char *src, char *dst, size_t dst_sz)
 {
@@ -716,10 +827,11 @@ bool ota_svc_take_notify(char *title, size_t title_sz, char *body, size_t body_s
 {
     bool got = false;
     portENTER_CRITICAL(&notify_lock);
-    if (notify_pending) {
-        strlcpy(title, notify_title, title_sz);
-        strlcpy(body, notify_body, body_sz);
-        notify_pending = false;
+    if (notify_count > 0) {
+        strlcpy(title, notify_q[notify_head].title, title_sz);
+        strlcpy(body, notify_q[notify_head].body, body_sz);
+        notify_head = (notify_head + 1) % NOTIFY_Q_LEN;
+        notify_count--;
         got = true;
     }
     portEXIT_CRITICAL(&notify_lock);
@@ -748,7 +860,7 @@ static esp_err_t notify_post(httpd_req_t *req)
         httpd_query_key_value(query, "title", raw_title, sizeof(raw_title));
     }
 
-    char body_buf[112] = { 0 };
+    char body_buf[200] = { 0 };
     size_t want = (size_t)req->content_len;
     if (want >= sizeof(body_buf)) {
         want = sizeof(body_buf) - 1;
@@ -768,6 +880,11 @@ static esp_err_t notify_post(httpd_req_t *req)
         got += (size_t)n;
     }
     body_buf[got] = '\0';
+    sanitize_notify_body(body_buf);
+    if (!body_buf[0]) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "Message empty.");
+    }
 
     char decoded_title[28];
     url_decode_into(raw_title, decoded_title, sizeof(decoded_title));
@@ -776,9 +893,17 @@ static esp_err_t notify_post(httpd_req_t *req)
     }
 
     portENTER_CRITICAL(&notify_lock);
-    strlcpy(notify_title, decoded_title, sizeof(notify_title));
-    strlcpy(notify_body, body_buf, sizeof(notify_body));
-    notify_pending = true;
+    int slot;
+    if (notify_count < NOTIFY_Q_LEN) {
+        slot = (notify_head + notify_count) % NOTIFY_Q_LEN;
+        notify_count++;
+    } else {
+        // Queue full: drop oldest
+        slot = notify_head;
+        notify_head = (notify_head + 1) % NOTIFY_Q_LEN;
+    }
+    strlcpy(notify_q[slot].title, decoded_title, sizeof(notify_q[slot].title));
+    strlcpy(notify_q[slot].body, body_buf, sizeof(notify_q[slot].body));
     portEXIT_CRITICAL(&notify_lock);
 
     hub_events_post(HUB_EVT_NOTIFY, 0);

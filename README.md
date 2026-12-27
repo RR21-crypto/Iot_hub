@@ -29,7 +29,7 @@ chess) running as a self-contained modular app (`components/app_games/`) at 30+ 
 3. Add your own apps (see [Adding an app](#adding-an-app)) and services (a worker task that posts
    events via `hub_events_post()`).
 
-## Features (v2.1.0.2)
+## Features (v2.2.0.0)
 
 ### Ridge UI & System Navigation
 - **Baked Frosted-Glass Launcher & Drag-and-Drop Dock:** synchronous fast Ridge baking (zero
@@ -38,10 +38,11 @@ chess) running as a self-contained modular app (`components/app_games/`) at 30+ 
   stays protected in Dock).
 - **Split Pull-Down Notification Shade & Control Center:**
   - **Top-left swipe down:** **Notification Shade** with a 12-item PSRAM history ring buffer,
-    timestamps, unread status bar dot, Clear All, and strip-only curtain animation.
+    timestamps, unread status bar dot, tap to open the app, dismiss one or Clear All, and strip-only
+    curtain animation.
   - **Top-right swipe down:** **Control Center** with WiFi, Bluetooth, MicroSD, Screen Off, Sound,
     and Night tiles (long-press tiles for expanded detail sheets with Settings jump).
-- **HTTP & BLE Notification Bridge:** `POST /notify?code=PIN&title=...` (with a built-in web sender
+- **HTTP & BLE Notification Bridge:** `POST /notify?title=...` with the `X-Anna-Pin` header (built-in web sender
   on `http://<ip>/`) and incoming BLE GATT messages pop in the Dynamic Island with a beep and record
   in the Notification Shade.
 - **60 fps Recent Apps Carousel:** swipe up from the bottom and hold to switch apps horizontally
@@ -51,18 +52,19 @@ chess) running as a self-contained modular app (`components/app_games/`) at 30+ 
   persisted in NVS, tap to wake) and `gestures_set_game_mode(true)` for fullscreen games to prevent
   accidental bottom/side exits.
 - **Fast On-Screen Keyboard:** Gboard-style layout with key-press popups, zero-rebuild Shift/Caps,
-  and tight dirty-rect invalidation.
+  tight dirty-rect invalidation, two-thumb typing, and edge gestures that never type a letter.
 
 ### Built-in Apps
 - **Stream Deck:** wireless 3×2 glass deck with **BLE HID Keyboard + Consumer Media** shortcuts
   (persistent bonding), stateful **MQTT** IoT toggles with live amber active glow, live PC telemetry
   strip (CPU sparkline, RAM & temperature bars via `tools/pc_monitor.py`), long-press **Key Editor**
-  (20 built-in presets), **Profile Manager** (up to 6 custom profiles, Rename, Delete, Export to SD,
-  Reset Defaults), and in-app Setup.
+  (20 built-in presets), **Profile Manager** (up to 6 custom profiles, Rename, Delete, Export to and
+  Import from SD, Reset Defaults), and in-app Setup.
 - **Store (2-Tier):**
-  - *Packs (Tier 1):* curated Stream Deck profile packs + `/sdcard/anna/packs/*.json` discovery with
+  - *Packs (Tier 1):* curated Stream Deck profile packs (added next to your own profiles) +
+    `/sdcard/anna/packs/*.json` discovery with
     atomic writes and PSA Crypto **SHA-256** verification.
-  - *Apps:* manage Home app visibility (`Remove` / `Restore`, persisted in NVS).
+  - *Apps:* manage Home app visibility (`Hide` / `Restore`, persisted in NVS).
   - *Editions (Tier 2):* scan and install signed `.aota` firmware editions from `/sdcard/anna/firmware/`
     plus WiFi browser OTA status and PIN.
 - **Files:** folder & file explorer for **MicroSD (`/sdcard`)**, internal **`/user`**, and read-only
@@ -74,12 +76,13 @@ chess) running as a self-contained modular app (`components/app_games/`) at 30+ 
 - **Weather:** current weather + 3-day forecast ([Open-Meteo](https://open-meteo.com), no API key)
   with automatic IP location or city search.
 - **Notes:** create and edit persistent notes stored in `/user` LittleFS.
-- **Settings:** categorized pages for WiFi, Display & Sound (Appearance, Auto Screen Off, Sound,
+- **Settings:** categorized pages for WiFi, Bluetooth (pairing window, paired devices), Date and time
+  (time zone from the Weather city, or manual GMT-12 to GMT+14), Display & Sound (Appearance, Auto Screen Off, Sound,
   FPS/CPU overlay), Firmware Update, Storage & MicroSD, and Diagnostics (I2C scan, memory).
 
 ### Platform, Memory & Security
 - **Measured Footprint (Waveshare ESP32-S3-Touch-LCD-4 V3.0):**
-  - Firmware binary: **2.51 MB** in dual **4 MB** OTA slots (**40% free**).
+  - Firmware binary: **2.54 MB** in dual **4 MB** OTA slots (**39% free**).
   - Internal RAM: **~65.5 KB free** idle (`31.7 KB` largest DMA block), **~27.8 KB free** with
     **WiFi + BLE HID + 32 GB MicroSD @ 20 MHz** all active simultaneously, **0 B leak** on exit.
   - PSRAM: **~3.3 MB free** of 8 MB Octal PSRAM.
@@ -87,7 +90,8 @@ chess) running as a self-contained modular app (`components/app_games/`) at 30+ 
   verification over WiFi browser upload (`POST /update`, 4-digit PIN with lockout) or offline MicroSD
   install, backed by automatic boot health rollback, plus multi-file WiFi MicroSD upload
   (`POST /sd-upload`) and remote notifications (`POST /notify`) on `http://<ip>/`.
-- **WiFi + RTC + BLE Peripheral & HID:** 2.4 GHz WiFi setup, NTP sync to PCF85063 RTC, and NimBLE
+- **WiFi + RTC + BLE Peripheral & HID:** 2.4 GHz WiFi setup (a wrong password goes back to
+  the last working network), NTP sync to PCF85063 RTC, and NimBLE
   `Anna Hub` HID Keyboard/Media + Info/Message GATT (fully frees ~38 KB internal RAM when turned off).
 
 ## Hardware
@@ -124,7 +128,7 @@ Then set the same broker URI in **Stream Deck > Setup** (`mqtt://192.168.1.x:188
 Open the address shown in **Settings > Update** or **Store > Editions** (e.g. `http://192.168.1.x/`)
 from a phone or PC on the same network and enter the 4-digit PIN:
 - **Send Notification:** pushes a message straight to the Dynamic Island and Notification Shade
-  (also callable via `POST /notify?code=PIN&title=Phone`).
+  (also callable via `POST /notify?title=Phone` with the header `X-Anna-Pin: PIN`).
 - **Upload to MicroSD:** uploads photos (`gallery`), Stream Deck packs (`packs`), or signed firmware
   editions (`firmware`) over WiFi without removing the MicroSD card.
 - **Signed Firmware Update (`.aota`):** sign `build/anna_display.bin` with your offline ECDSA P-256

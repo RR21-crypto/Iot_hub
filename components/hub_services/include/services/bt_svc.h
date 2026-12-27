@@ -57,8 +57,16 @@ typedef struct {
     bool enabled;           // advertising / connectable
     bool connected;
     bool hid_ready;         // peer subscribed to HID reports (ready for keystrokes)
+    bool pairing;           // temporary pairing window open for new devices
     char peer[18];          // address of the connected PC / phone
 } bt_svc_status_t;
+
+typedef struct {
+    uint8_t addr[6];
+    uint8_t addr_type;
+    char addr_str[18];
+    bool connected;
+} bt_bond_info_t;
 
 /**
  * @brief Turn Bluetooth on or off and remember it for the next start. Blocks until done: usually a few ms, up to 2 s when a connected
@@ -93,6 +101,31 @@ esp_err_t bt_svc_hid_send_media(uint16_t usage);
  * @brief Forget all bonded peers stored in NVS
  */
 esp_err_t bt_svc_clear_bonds(void);
+
+/**
+ * @brief List bonded devices (up to `max`). Returns number written.
+ */
+int bt_svc_list_bonds(bt_bond_info_t *out, int max);
+
+/**
+ * @brief Forget one bonded device by address
+ */
+esp_err_t bt_svc_forget_peer(const uint8_t addr[6], uint8_t addr_type);
+
+/**
+ * @brief Open the pairing window for `seconds` (allows new unbonded devices to pair)
+ */
+esp_err_t bt_svc_start_pairing(int seconds);
+
+/**
+ * @brief Remaining pairing window seconds (0 if closed)
+ */
+int bt_svc_pairing_left_s(void);
+
+/**
+ * @brief Take any pending user alert (e.g. stale bond removed). Returns true if one was copied.
+ */
+bool bt_svc_take_alert(char *buf, size_t len);
 
 /**
  * @brief Copy the last message written to Anna's Message characteristic
