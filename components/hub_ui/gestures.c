@@ -157,6 +157,12 @@ static void poll(lv_timer_t *t)
     lv_point_t p;
     lv_indev_get_point(touch, &p);
     int dx = p.x - start.x, dy = p.y - start.y;
+    if (kb_count > 0 && !quick_panel_is_open() && !notif_shade_is_open() && !recents_is_open()
+            && (edge == LEFT || edge == RIGHT || edge == BOTTOM)
+            && (LV_ABS(p.x - prev.x) > 120 || LV_ABS(p.y - prev.y) > 120)) {
+        finish();                   // typing with two thumbs (Space to a letter, Q to P), not a swipe
+        return;
+    }
     switch (edge) {
     case TOP:
         if (dy > DIST_VERTICAL && dy > abs(dx)) {
@@ -173,13 +179,6 @@ static void poll(lv_timer_t *t)
     case BOTTOM: {
         bool shade_open = notif_shade_is_open();
         bool panel_open = quick_panel_is_open();
-        if (kb_count > 0 && !panel_open && !shade_open && !recents_is_open()) {
-            // Two-thumb jump from Space to a letter row is not a Home swipe
-            if (LV_ABS(p.x - prev.x) > 120 || LV_ABS(p.y - prev.y) > 120) {
-                finish();
-                break;
-            }
-        }
         int need_up = (game_mode && !panel_open && !shade_open && !recents_is_open()) ? 72 : DIST_VERTICAL;
         if (!up_ready && -dy > need_up && -dy > abs(dx)) {
             claim_touch();

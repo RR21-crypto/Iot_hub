@@ -542,12 +542,12 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                         ble_store_util_delete_peer(&desc.peer_id_addr);
                         fe->fails = 0;
                         fe->blocked_until_us = now + FAIL_BLOCK_US;
-                        set_alert("A device could not connect. Remove 'Anna Hub' in its Bluetooth settings and pair again.");
+                        set_alert("A device could not connect. Remove 'Anna Hub' on it, then pair again in Settings > Bluetooth.");
                         hub_events_post(HUB_EVT_BT_CHANGED, 0);
                         prefer_bonded = true;
-                        ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
                     }
                 }
+                ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);     // useless link: free it
             }
         }
         break;

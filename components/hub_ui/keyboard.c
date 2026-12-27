@@ -15,6 +15,7 @@
 #define DEL         LV_SYMBOL_BACKSPACE
 #define SPACE       " "
 #define JUMP        30              // farther between two samples: another finger, not a slide
+#define TWO_THUMBS  120             // too far for even a fast swipe: surely another finger
 
 enum { LETTERS, SYMBOLS, MORE, PAGES };
 
@@ -324,6 +325,14 @@ static void touched(lv_event_t *e)
     }
     case LV_EVENT_PRESSING:
         lv_indev_get_point(lv_indev_active(), &p);
+        if (k->pending && k->gseq == gestures_seq()
+                && (LV_ABS(p.x - k->last.x) > TWO_THUMBS || LV_ABS(p.y - k->last.y) > TWO_THUMBS)) {
+            // Fast typing: the other thumb came down before this key was released, so it counts now
+            k->pending = false;
+            if (!is_enter_key(kb, k, k->key) || strcmp(k->enter, LV_SYMBOL_NEW_LINE) == 0) {
+                key_down(kb, k, k->key, false);
+            }
+        }
         if (k->pending) {
             if (LV_ABS(p.x - k->press.x) > 24 || LV_ABS(p.y - k->press.y) > 24) {
                 k->pending = false;

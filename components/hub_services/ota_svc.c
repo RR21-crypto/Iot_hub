@@ -778,12 +778,17 @@ static int notify_count;
 static void sanitize_notify_body(char *s)
 {
     size_t len = strlen(s);
-    // Avoid cutting in the middle of a UTF-8 sequence
-    while (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0x80) {
-        len--;
+    // The body can be cut in the middle of a UTF-8 character: drop only an incomplete last one
+    size_t lead = len;
+    while (lead > 0 && ((unsigned char)s[lead - 1] & 0xC0) == 0x80) {
+        lead--;
     }
-    if (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0xC0) {
-        len--;
+    if (lead > 0) {
+        unsigned char c = (unsigned char)s[lead - 1];
+        size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (len - (lead - 1) < need) {
+            len = lead - 1;
+        }
     }
     size_t w = 0;
     for (size_t i = 0; i < len; i++) {

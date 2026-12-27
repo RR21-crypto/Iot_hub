@@ -520,6 +520,7 @@ esp_err_t deck_profiles_import_sd(void)
         return ESP_ERR_INVALID_STATE;
     }
     if (!try_load_file(DECK_SD_FILE, true, false, NULL)) {
+        deck_profiles_load();       // the table may be half overwritten: back to the user's profiles
         return ESP_ERR_NOT_FOUND;
     }
     register_mqtt_topics();

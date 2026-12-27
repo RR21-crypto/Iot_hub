@@ -34,6 +34,7 @@ static wifi_config_t prev_cfg;
 static bool has_prev_cfg;
 static wifi_config_t pending_cfg;
 static bool trying_new;
+static int try_fails;                       // failed attempts to join the new network
 static bool scanning;
 static bool scan_results_unread;
 static bool radio_on = true;              // false = turned off from the quick panel
@@ -135,8 +136,7 @@ static bool is_auth_reason(uint8_t reason)
 {
     return reason == WIFI_REASON_AUTH_FAIL
         || reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
-        || reason == WIFI_REASON_HANDSHAKE_TIMEOUT
-        || reason == WIFI_REASON_AUTH_EXPIRE;
+        || reason == WIFI_REASON_HANDSHAKE_TIMEOUT;
 }
 
 static void copy_ssid_str(char *dst, size_t dst_sz, const uint8_t ssid[32])
@@ -171,7 +171,7 @@ static void rollback_new_network(bool wrong_pw, const char *reason)
 
         char msg[128];
         if (wrong_pw) {
-            snprintf(msg, sizeof(msg), "Wrong password for %s. Connected to %s again.", tried, prev_ssid);
+            snprintf(msg, sizeof(msg), "Wrong password for %s. Reconnecting to %s.", tried, prev_ssid);
         } else {
             snprintf(msg, sizeof(msg), "Could not join %s. Reconnecting to %s.", tried, prev_ssid);
         }
@@ -232,11 +232,14 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (!radio_on) {
             set_state(WIFI_SVC_OFF, NULL);
         } else if (trying_new) {
-            if (is_auth_reason(ev->reason) || ev->reason == WIFI_REASON_NO_AP_FOUND) {
-                rollback_new_network(is_auth_reason(ev->reason), reason_text(ev->reason));
-                break;
+            if (ev->reason != WIFI_REASON_ASSOC_LEAVE) {    // that one is only us leaving the old network
+                // One failure can be bad luck on the air; a wrong password fails every time
+                if (++try_fails >= (is_auth_reason(ev->reason) ? 2 : 3)) {
+                    rollback_new_network(is_auth_reason(ev->reason), reason_text(ev->reason));
+                    break;
+                }
+                esp_wifi_connect();
             }
-            // Transient disconnect while switching networks (e.g. from previous AP): keep trying until try_timer
         } else if (has_saved_network()) {
             set_state(WIFI_SVC_FAILED, reason_text(ev->reason));
             esp_timer_stop(retry_timer);
@@ -391,6 +394,7 @@ esp_err_t wifi_svc_connect(const char *ssid, const char *password)
     }
     pending_cfg = cfg;
     trying_new = true;
+    try_fails = 0;
     retry_backoff_s = WIFI_RETRY_MIN_S;
 
     esp_wifi_disconnect();
