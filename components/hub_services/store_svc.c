@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "psa/crypto.h"
@@ -24,6 +25,8 @@ static const char *TAG = "store_svc";
 
 #define PACKS_DIR           STORAGE_USER_PATH "/packs"
 #define DECK_ACTIVE_PATH    STORAGE_USER_PATH "/deck.json"
+#define DECK_MAX_SLOTS      6
+#define DECK_DEFAULT_SLOTS  3
 #define SD_PACKS_DIR        SD_SVC_ROOT_DIR "/packs"
 #define SD_FIRMWARE_DIR     SD_SVC_ROOT_DIR "/firmware"
 #define NVS_NS              "store"
@@ -171,8 +174,11 @@ static esp_err_t write_verified_atomic(const char *dest, const void *data, size_
     size_t written = fwrite(data, 1, len, f);
     int ferr = ferror(f);
     int fl = fflush(f);
-    fclose(f);
-    if (written != len || ferr != 0 || fl != 0) {
+    if (written == len && ferr == 0 && fl == 0) {
+        fsync(fileno(f));
+    }
+    int cl = fclose(f);
+    if (written != len || ferr != 0 || fl != 0 || cl != 0) {
         unlink(tmp);
         return ESP_FAIL;
     }
@@ -184,7 +190,7 @@ static esp_err_t write_verified_atomic(const char *dest, const void *data, size_
         unlink(tmp);
         return ESP_ERR_INVALID_CRC;
     }
-    unlink(dest);
+    // LittleFS rename replaces target atomically without unlinking first
     if (rename(tmp, dest) != 0) {
         unlink(tmp);
         return ESP_FAIL;
@@ -443,6 +449,186 @@ static char *load_sd_pack(const char *id, size_t *out_len)
     return buf;
 }
 
+static int last_added_profiles;
+
+int store_svc_last_added(void)
+{
+    return last_added_profiles;
+}
+
+static char *read_file_psram(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = NULL;
+    if (len > 0 && len <= 48 * 1024) {
+        buf = heap_caps_malloc((size_t)len + 1, MALLOC_CAP_SPIRAM);
+        if (buf) {
+            size_t got = fread(buf, 1, (size_t)len, f);
+            buf[got] = '\0';
+        }
+    }
+    fclose(f);
+    return buf;
+}
+
+static int count_json_profiles(const char *json_text)
+{
+    cJSON *root = cJSON_Parse(json_text);
+    if (!root) {
+        return 0;
+    }
+    const cJSON *arr = cJSON_GetObjectItem(root, "profiles");
+    int n = cJSON_IsArray(arr) ? cJSON_GetArraySize(arr) : 0;
+    cJSON_Delete(root);
+    return n;
+}
+
+static int count_installed_pack_profiles(const char *exclude_id)
+{
+    int total = 0;
+    DIR *dir = opendir(PACKS_DIR);
+    if (!dir) {
+        return 0;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (!has_ext(ent->d_name, ".json")) {
+            continue;
+        }
+        if (exclude_id) {
+            size_t idlen = strlen(exclude_id);
+            if (strncmp(ent->d_name, exclude_id, idlen) == 0 && strcmp(ent->d_name + idlen, ".json") == 0) {
+                continue;
+            }
+        }
+        char path[STORE_PATH_LEN];
+        snprintf(path, sizeof(path), PACKS_DIR "/%s", ent->d_name);
+        char *buf = read_file_psram(path);
+        if (buf) {
+            total += count_json_profiles(buf);
+            free(buf);
+        }
+    }
+    closedir(dir);
+    return total;
+}
+
+// Merge pack profiles into /user/deck.json (preserving all existing user profiles)
+static esp_err_t merge_pack_into_deck(const char *id, const char *pack_json, int *out_added)
+{
+    cJSON *p_root = cJSON_Parse(pack_json);
+    if (!p_root) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON *p_arr = cJSON_GetObjectItem(p_root, "profiles");
+    int add_n = cJSON_IsArray(p_arr) ? cJSON_GetArraySize(p_arr) : 0;
+    if (add_n <= 0) {
+        cJSON_Delete(p_root);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    char *cur_text = read_file_psram(DECK_ACTIVE_PATH);
+    if (!cur_text) {
+        // No custom /user/deck.json yet: deck_profiles_load() merges built-in defaults + /user/packs/*.json
+        int existing = DECK_DEFAULT_SLOTS + count_installed_pack_profiles(id);
+        cJSON_Delete(p_root);
+        if (existing + add_n > DECK_MAX_SLOTS) {
+            return ESP_ERR_NO_MEM;
+        }
+        *out_added = add_n;
+        return ESP_OK;
+    }
+
+    cJSON *d_root = cJSON_Parse(cur_text);
+    free(cur_text);
+    cJSON *d_arr = d_root ? cJSON_GetObjectItem(d_root, "profiles") : NULL;
+    if (!cJSON_IsArray(d_arr)) {
+        cJSON_Delete(d_root);
+        cJSON_Delete(p_root);
+        return ESP_FAIL;
+    }
+
+    // Remove any previous copy of this same pack id first
+    for (int i = cJSON_GetArraySize(d_arr) - 1; i >= 0; i--) {
+        cJSON *it = cJSON_GetArrayItem(d_arr, i);
+        cJSON *jpk = cJSON_GetObjectItem(it, "pack");
+        if (cJSON_IsString(jpk) && strcmp(jpk->valuestring, id) == 0) {
+            cJSON_DeleteItemFromArray(d_arr, i);
+        }
+    }
+
+    int cur_n = cJSON_GetArraySize(d_arr);
+    if (cur_n + add_n > DECK_MAX_SLOTS) {
+        cJSON_Delete(d_root);
+        cJSON_Delete(p_root);
+        return ESP_ERR_NO_MEM;
+    }
+
+    cJSON *item;
+    cJSON_ArrayForEach(item, p_arr) {
+        cJSON *dup = cJSON_Duplicate(item, true);
+        if (dup) {
+            cJSON_DeleteItemFromObject(dup, "pack");
+            cJSON_AddStringToObject(dup, "pack", id);
+            cJSON_AddItemToArray(d_arr, dup);
+        }
+    }
+    char *out_text = cJSON_PrintUnformatted(d_root);
+    cJSON_Delete(d_root);
+    cJSON_Delete(p_root);
+    if (!out_text) {
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = storage_write_atomic(DECK_ACTIVE_PATH, out_text, strlen(out_text));
+    free(out_text);
+    if (err == ESP_OK) {
+        *out_added = add_n;
+    }
+    return err;
+}
+
+static void remove_pack_from_deck(const char *id)
+{
+    char *cur_text = read_file_psram(DECK_ACTIVE_PATH);
+    if (!cur_text) {
+        return;
+    }
+    cJSON *d_root = cJSON_Parse(cur_text);
+    free(cur_text);
+    cJSON *d_arr = d_root ? cJSON_GetObjectItem(d_root, "profiles") : NULL;
+    if (!cJSON_IsArray(d_arr)) {
+        cJSON_Delete(d_root);
+        return;
+    }
+    bool changed = false;
+    for (int i = cJSON_GetArraySize(d_arr) - 1; i >= 0; i--) {
+        cJSON *it = cJSON_GetArrayItem(d_arr, i);
+        cJSON *jpk = cJSON_GetObjectItem(it, "pack");
+        if (cJSON_IsString(jpk) && strcmp(jpk->valuestring, id) == 0) {
+            cJSON_DeleteItemFromArray(d_arr, i);
+            changed = true;
+        }
+    }
+    if (changed) {
+        if (cJSON_GetArraySize(d_arr) == 0) {
+            unlink(DECK_ACTIVE_PATH);
+        } else {
+            char *out_text = cJSON_PrintUnformatted(d_root);
+            if (out_text) {
+                storage_write_atomic(DECK_ACTIVE_PATH, out_text, strlen(out_text));
+                free(out_text);
+            }
+        }
+    }
+    cJSON_Delete(d_root);
+}
+
 esp_err_t store_svc_install_pack(const char *id)
 {
     if (!id_valid(id)) {
@@ -469,6 +655,13 @@ esp_err_t store_svc_install_pack(const char *id)
     }
 
     mkdir(PACKS_DIR, 0755);
+    int added = 0;
+    esp_err_t err = merge_pack_into_deck(id, (const char *)data, &added);
+    if (err != ESP_OK) {
+        free(sd_buf);
+        return err;
+    }
+
     uint8_t digest[32];
     sha256_bytes(data, len, digest);
     char hex[65];
@@ -476,20 +669,21 @@ esp_err_t store_svc_install_pack(const char *id)
 
     char jpath[STORE_PATH_LEN], spath[STORE_PATH_LEN];
     pack_paths(id, jpath, spath);
-    esp_err_t err = write_verified_atomic(jpath, data, len, digest);
+    err = write_verified_atomic(jpath, data, len, digest);
     if (err == ESP_OK) {
-        // Save expected hash sidecar and activate as current Stream Deck profile
         uint8_t sha_digest[32];
         sha256_bytes(hex, 64, sha_digest);
         err = write_verified_atomic(spath, hex, 64, sha_digest);
     }
-    if (err == ESP_OK) {
-        err = write_verified_atomic(DECK_ACTIVE_PATH, data, len, digest);
+    if (err != ESP_OK) {
+        remove_pack_from_deck(id);
     }
     free(sd_buf);
 
     if (err == ESP_OK) {
-        ESP_LOGI(TAG, "installed pack '%s' (%u B, sha256 %.12s...)", id, (unsigned)len, hex);
+        last_added_profiles = added;
+        ESP_LOGI(TAG, "installed pack '%s' (+%d profile(s), %u B, sha256 %.12s...)",
+                 id, added, (unsigned)len, hex);
         hub_events_post(HUB_EVT_STORE_CHANGED, 0);
     }
     return err;
@@ -504,41 +698,7 @@ esp_err_t store_svc_delete_pack(const char *id)
     pack_paths(id, jpath, spath);
     unlink(jpath);
     unlink(spath);
-    // Re-activate another installed pack if one remains; otherwise revert Stream Deck to defaults
-    char fallback_path[STORE_PATH_LEN] = { 0 };
-    DIR *dir = opendir(PACKS_DIR);
-    if (dir) {
-        struct dirent *ent;
-        while ((ent = readdir(dir)) != NULL) {
-            if (has_ext(ent->d_name, ".json")) {
-                snprintf(fallback_path, sizeof(fallback_path), PACKS_DIR "/%s", ent->d_name);
-                break;
-            }
-        }
-        closedir(dir);
-    }
-    if (fallback_path[0]) {
-        FILE *f = fopen(fallback_path, "rb");
-        if (f) {
-            fseek(f, 0, SEEK_END);
-            long len = ftell(f);
-            fseek(f, 0, SEEK_SET);
-            if (len > 0 && len <= 32 * 1024) {
-                char *buf = heap_caps_malloc((size_t)len, MALLOC_CAP_SPIRAM);
-                if (buf) {
-                    if (fread(buf, 1, (size_t)len, f) == (size_t)len) {
-                        uint8_t digest[32];
-                        sha256_bytes(buf, (size_t)len, digest);
-                        write_verified_atomic(DECK_ACTIVE_PATH, buf, (size_t)len, digest);
-                    }
-                    free(buf);
-                }
-            }
-            fclose(f);
-        }
-    } else {
-        unlink(DECK_ACTIVE_PATH);
-    }
+    remove_pack_from_deck(id);
     ESP_LOGI(TAG, "deleted pack '%s'", id);
     hub_events_post(HUB_EVT_STORE_CHANGED, 0);
     return ESP_OK;

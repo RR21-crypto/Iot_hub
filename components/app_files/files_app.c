@@ -367,16 +367,9 @@ static void close_confirm(void)
     }
 }
 
-static void confirm_cancel_clicked(lv_event_t *e)
+static void confirm_delete_clicked(void *unused)
 {
-    (void)e;
-    close_confirm();
-}
-
-static void confirm_delete_clicked(lv_event_t *e)
-{
-    (void)e;
-    close_confirm();
+    (void)unused;
     if (f.kind == ROOT_ASSETS || !f.preview_path[0]) {
         return;
     }
@@ -407,70 +400,9 @@ static void delete_clicked(lv_event_t *e)
     if (f.kind == ROOT_ASSETS || !f.root) {
         return;
     }
-    close_confirm();
-    f.confirm = lv_obj_create(lv_screen_active());
-    lv_obj_remove_style_all(f.confirm);
-    lv_obj_set_size(f.confirm, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_set_style_bg_color(f.confirm, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(f.confirm, LV_OPA_50, 0);
-    lv_obj_add_event_cb(f.confirm, confirm_cancel_clicked, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *card = lv_obj_create(f.confirm);
-    lv_obj_set_size(card, 340, LV_SIZE_CONTENT);
-    lv_obj_center(card);
-    lv_obj_set_style_bg_color(card, lv_color_hex(UI_COLOR_SURFACE), 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(card, 22, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(ui_palette()->glass_border), 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_pad_all(card, 20, 0);
-    lv_obj_set_style_pad_row(card, 12, 0);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *title = lv_label_create(card);
-    lv_label_set_text(title, "Delete file?");
-    lv_obj_set_style_text_font(title, &ui_font_20, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(UI_COLOR_TEXT), 0);
-
-    lv_obj_t *msg = lv_label_create(card);
-    lv_obj_set_width(msg, lv_pct(100));
-    lv_label_set_long_mode(msg, LV_LABEL_LONG_MODE_WRAP);
-    lv_label_set_text_fmt(msg, "Permanently remove \"%s\"?", f.preview_name);
-    lv_obj_set_style_text_font(msg, &ui_font_14, 0);
-    lv_obj_set_style_text_color(msg, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
-
-    lv_obj_t *row = lv_obj_create(card);
-    lv_obj_remove_style_all(row);
-    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(row, 10, 0);
-
-    lv_obj_t *btn_del = lv_button_create(row);
-    lv_obj_set_height(btn_del, 42);
-    lv_obj_set_flex_grow(btn_del, 1);
-    lv_obj_set_style_radius(btn_del, 14, 0);
-    lv_obj_set_style_shadow_width(btn_del, 0, 0);
-    lv_obj_set_style_bg_color(btn_del, lv_color_hex(0xB8463C), 0);
-    lv_obj_add_event_cb(btn_del, confirm_delete_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l_del = lv_label_create(btn_del);
-    lv_label_set_text(l_del, LV_SYMBOL_TRASH " Delete");
-    lv_obj_set_style_text_font(l_del, &ui_font_16, 0);
-    lv_obj_set_style_text_color(l_del, lv_color_white(), 0);
-    lv_obj_center(l_del);
-
-    lv_obj_t *btn_no = lv_button_create(row);
-    lv_obj_set_height(btn_no, 42);
-    lv_obj_set_flex_grow(btn_no, 1);
-    lv_obj_set_style_radius(btn_no, 14, 0);
-    lv_obj_set_style_shadow_width(btn_no, 0, 0);
-    lv_obj_set_style_bg_color(btn_no, lv_color_hex(UI_COLOR_TRACK), 0);
-    lv_obj_add_event_cb(btn_no, confirm_cancel_clicked, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l_no = lv_label_create(btn_no);
-    lv_label_set_text(l_no, "Cancel");
-    lv_obj_set_style_text_font(l_no, &ui_font_16, 0);
-    lv_obj_set_style_text_color(l_no, lv_color_hex(UI_COLOR_TEXT), 0);
-    lv_obj_center(l_no);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "Permanently remove \"%s\"?", f.preview_name);
+    ui_confirm("Delete file?", msg, LV_SYMBOL_TRASH " Delete", true, confirm_delete_clicked, NULL);
 }
 
 /* ---------- File preview ---------- */

@@ -190,6 +190,23 @@ static lv_obj_t *item_card_create(lv_obj_t *parent, uint32_t badge_color, const 
 
 /* ---------- Tab 1: Content Packs ---------- */
 
+static char pending_pack_id[STORE_ID_LEN];
+
+static void confirm_pack_delete(void *unused)
+{
+    (void)unused;
+    if (!pending_pack_id[0]) {
+        return;
+    }
+    ui_sound_beep(1);
+    if (store_svc_delete_pack(pending_pack_id) == ESP_OK) {
+        ui_toast_show("Pack removed from Stream Deck");
+    } else {
+        ui_toast_show("Could not delete pack");
+    }
+    schedule_rebuild();
+}
+
 static void pack_btn_clicked(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -197,19 +214,24 @@ static void pack_btn_clicked(lv_event_t *e)
         return;
     }
     const store_pack_t *p = &s.packs[idx];
-    ui_sound_beep(1);
     if (p->installed) {
-        if (store_svc_delete_pack(p->id) == ESP_OK) {
-            ui_toast_show("Pack deleted — flash freed");
-        } else {
-            ui_toast_show("Could not delete pack");
-        }
+        strlcpy(pending_pack_id, p->id, sizeof(pending_pack_id));
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Remove \"%s\" from Stream Deck?", p->name);
+        ui_confirm("Delete pack?", msg, LV_SYMBOL_TRASH " Delete", true, confirm_pack_delete, NULL);
+        return;
+    }
+    ui_sound_beep(1);
+    esp_err_t err = store_svc_install_pack(p->id);
+    if (err == ESP_OK) {
+        int added = store_svc_last_added();
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Added %d profile%s to Stream Deck", added, added == 1 ? "" : "s");
+        ui_toast_show(msg);
+    } else if (err == ESP_ERR_NO_MEM) {
+        ui_toast_show("Stream Deck is full (max 6 profiles)");
     } else {
-        if (store_svc_install_pack(p->id) == ESP_OK) {
-            ui_toast_show("Installed & active in Stream Deck");
-        } else {
-            ui_toast_show("Install failed (SHA-256 check)");
-        }
+        ui_toast_show("Install failed (SHA-256 check)");
     }
     schedule_rebuild();
 }
@@ -298,24 +320,40 @@ static void edition_worker(void *arg)
         esp_restart();
     } else {
         ESP_LOGW(TAG, "edition install failed: %s", esp_err_to_name(err));
+        hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
     }
     vTaskDelete(NULL);
+}
+
+static void confirm_edition_install(void *unused)
+{
+    (void)unused;
+    if (edition_busy || ota_svc_is_updating() || !edition_path[0]) {
+        ui_toast_show("An update is already running");
+        return;
+    }
+    edition_busy = true;
+    ui_sound_beep(1);
+    ui_toast_show("Verifying update...");
+    if (xTaskCreate(edition_worker, "edition_ota", 8192, NULL, 5, NULL) != pdPASS) {
+        edition_busy = false;
+        ui_toast_show("Not enough RAM for installer");
+    }
 }
 
 static void edition_install_clicked(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (edition_busy || !s.editions || idx < 0 || idx >= s.edition_count) {
+    if (edition_busy || ota_svc_is_updating() || !s.editions || idx < 0 || idx >= s.edition_count) {
+        if (edition_busy || ota_svc_is_updating()) {
+            ui_toast_show("An update is already running");
+        }
         return;
     }
-    edition_busy = true;
     strlcpy(edition_path, s.editions[idx].path, sizeof(edition_path));
-    ui_sound_beep(1);
-    ui_toast_show("Verifying .aota signature...");
-    if (xTaskCreate(edition_worker, "edition_ota", 8192, NULL, 5, NULL) != pdPASS) {
-        edition_busy = false;
-        ui_toast_show("Not enough RAM for installer");
-    }
+    char msg[112];
+    snprintf(msg, sizeof(msg), "Install \"%s\"? The hub will restart after verification.", s.editions[idx].name);
+    ui_confirm("Install firmware?", msg, "Install", false, confirm_edition_install, NULL);
 }
 
 static void render_editions(void)

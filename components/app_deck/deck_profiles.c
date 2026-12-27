@@ -1,6 +1,7 @@
 /*
  * Stream Deck JSON profile engine with MicroSD/LittleFS loading and built-in presets.
  */
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,7 +183,7 @@ static void load_defaults(void)
     };
 }
 
-static bool parse_json(const char *json_text)
+static bool parse_json_into(const char *json_text, bool append, const char *force_pack_id)
 {
     cJSON *root = cJSON_Parse(json_text);
     if (!root) {
@@ -193,9 +194,12 @@ static bool parse_json(const char *json_text)
         cJSON_Delete(root);
         return false;
     }
-    memset(profiles, 0, DECK_MAX_PROFILES * sizeof(deck_profile_t));
-    profile_count = 0;
+    if (!append) {
+        memset(profiles, 0, DECK_MAX_PROFILES * sizeof(deck_profile_t));
+        profile_count = 0;
+    }
 
+    int start_count = profile_count;
     cJSON *jp;
     cJSON_ArrayForEach(jp, arr) {
         if (profile_count >= DECK_MAX_PROFILES) {
@@ -207,7 +211,14 @@ static bool parse_json(const char *json_text)
             continue;
         }
         deck_profile_t *p = &profiles[profile_count];
+        memset(p, 0, sizeof(*p));
         strlcpy(p->name, jname->valuestring, sizeof(p->name));
+        cJSON *jpack = cJSON_GetObjectItem(jp, "pack");
+        if (force_pack_id && force_pack_id[0]) {
+            strlcpy(p->pack_id, force_pack_id, sizeof(p->pack_id));
+        } else if (cJSON_IsString(jpack)) {
+            strlcpy(p->pack_id, jpack->valuestring, sizeof(p->pack_id));
+        }
         p->key_count = 0;
 
         cJSON *jk;
@@ -257,13 +268,16 @@ static bool parse_json(const char *json_text)
         }
     }
     cJSON_Delete(root);
-    return profile_count > 0;
+    return profile_count > start_count;
 }
 
-static bool try_load_file(const char *path, bool use_sd_lease)
+static bool try_load_file(const char *path, bool use_sd_lease, bool append, const char *pack_id)
 {
     if (use_sd_lease && !sd_svc_io_begin()) {
         return false;
+    }
+    if (use_sd_lease) {
+        storage_recover_bak(path);
     }
     FILE *f = fopen(path, "rb");
     char *buf = NULL;
@@ -283,12 +297,37 @@ static bool try_load_file(const char *path, bool use_sd_lease)
     if (use_sd_lease) {
         sd_svc_io_end();
     }
-    bool ok = buf && parse_json(buf);
+    bool ok = buf && parse_json_into(buf, append, pack_id);
     free(buf);
     if (ok) {
         ESP_LOGI(TAG, "loaded %d profile(s) from %s", profile_count, path);
     }
     return ok;
+}
+
+static void append_installed_packs(void)
+{
+    DIR *dir = opendir(STORAGE_USER_PATH "/packs");
+    if (!dir) {
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && profile_count < DECK_MAX_PROFILES) {
+        size_t n = strlen(ent->d_name);
+        if (n <= 5 || strcasecmp(ent->d_name + n - 5, ".json") != 0) {
+            continue;
+        }
+        char pack_id[24] = { 0 };
+        size_t idlen = n - 5;
+        if (idlen >= sizeof(pack_id)) {
+            idlen = sizeof(pack_id) - 1;
+        }
+        memcpy(pack_id, ent->d_name, idlen);
+        char path[96];
+        snprintf(path, sizeof(path), STORAGE_USER_PATH "/packs/%s", ent->d_name);
+        try_load_file(path, false, true, pack_id);
+    }
+    closedir(dir);
 }
 
 static void register_mqtt_topics(void)
@@ -305,16 +344,11 @@ static void register_mqtt_topics(void)
 
 void deck_profiles_load(void)
 {
-    bool ok = false;
-    if (sd_svc_is_mounted()) {
-        ok = try_load_file(DECK_SD_FILE, true);
-    }
-    if (!ok) {
-        ok = try_load_file(DECK_USER_FILE, false);
-    }
-    if (!ok) {
+    // Always prefer /user/deck.json so edits are never shadowed by an older SD export (F13)
+    if (!try_load_file(DECK_USER_FILE, false, false, NULL)) {
         load_defaults();
-        ESP_LOGI(TAG, "using %d built-in profiles", profile_count);
+        append_installed_packs();
+        ESP_LOGI(TAG, "using %d profile(s) (defaults + packs)", profile_count);
     }
     register_mqtt_topics();
 }
@@ -347,6 +381,9 @@ static esp_err_t write_profiles_json(const char *path, bool use_sd_lease)
         const deck_profile_t *p = &profiles[i];
         cJSON *jp = cJSON_CreateObject();
         cJSON_AddStringToObject(jp, "name", p->name);
+        if (p->pack_id[0]) {
+            cJSON_AddStringToObject(jp, "pack", p->pack_id);
+        }
         cJSON *jkeys = cJSON_AddArrayToObject(jp, "keys");
         for (int k = 0; k < p->key_count; k++) {
             const deck_key_t *dk = &p->keys[k];
@@ -382,24 +419,7 @@ static esp_err_t write_profiles_json(const char *path, bool use_sd_lease)
 
     esp_err_t err = ESP_FAIL;
     if (!use_sd_lease || sd_svc_io_begin()) {
-        char tmp[128];
-        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-        FILE *f = fopen(tmp, "wb");
-        if (f) {
-            size_t len = strlen(text);
-            bool ok = fwrite(text, 1, len, f) == len && fflush(f) == 0 && ferror(f) == 0;
-            fclose(f);
-            if (ok) {
-                unlink(path);
-                if (rename(tmp, path) == 0) {
-                    err = ESP_OK;
-                } else {
-                    unlink(tmp);
-                }
-            } else {
-                unlink(tmp);
-            }
-        }
+        err = storage_write_atomic(path, text, strlen(text));
         if (use_sd_lease) {
             sd_svc_io_end();
         }
@@ -484,4 +504,16 @@ esp_err_t deck_profiles_export_sd(void)
         return ESP_ERR_INVALID_STATE;
     }
     return write_profiles_json(DECK_SD_FILE, true);
+}
+
+esp_err_t deck_profiles_import_sd(void)
+{
+    if (!sd_svc_is_mounted()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!try_load_file(DECK_SD_FILE, true, false, NULL)) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    register_mqtt_topics();
+    return write_profiles_json(DECK_USER_FILE, false);
 }

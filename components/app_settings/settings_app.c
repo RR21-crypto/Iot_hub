@@ -488,7 +488,8 @@ static void bt_page(void)
     lbl_bt = info_label_create(card);
     lv_obj_set_style_text_font(lbl_bt, &ui_font_16, 0);
     btn_pair = button_create(card, LV_SYMBOL_BLUETOOTH "  Pair a new device", bt_pair_clicked);
-    lv_obj_set_width(btn_pair, lv_pct(100));
+    lv_obj_set_flex_grow(btn_pair, 0);
+    lv_obj_set_size(btn_pair, lv_pct(100), 44);
 
     list_bonds = motion_scroller_create(root);
     lv_obj_set_flex_flow(list_bonds, LV_FLEX_FLOW_COLUMN);

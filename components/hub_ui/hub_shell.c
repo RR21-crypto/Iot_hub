@@ -125,6 +125,14 @@ static void watch_sd(void)
 
 static void on_tick(void)
 {
+    static bool rb_checked;
+    if (!rb_checked) {
+        rb_checked = true;
+        if (ota_health_take_rollback_notice()) {
+            notif_shade_push(LV_SYMBOL_WARNING, "Update",
+                             "The update did not work. The old version is back.", true);
+        }
+    }
     struct tm now;
     bool has_time = time_svc_now(&now);
     statusbar_set_time(has_time ? &now : NULL);
@@ -139,9 +147,14 @@ static void on_tick(void)
 
 static void show_ota_progress(int percent)
 {
-    char text[32];
+    char text[96];
     if (percent < 0) {
-        snprintf(text, sizeof(text), "Update failed");
+        const char *reason = ota_svc_last_error();
+        if (reason) {
+            snprintf(text, sizeof(text), "Update failed: %s", reason);
+        } else {
+            snprintf(text, sizeof(text), "Update failed");
+        }
     } else if (percent >= 100) {
         snprintf(text, sizeof(text), "Update done, restarting...");
     } else {

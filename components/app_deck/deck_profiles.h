@@ -34,6 +34,7 @@ typedef struct {
 
 typedef struct {
     char name[20];
+    char pack_id[24];           // non-empty if added by a Store content pack
     int key_count;
     deck_key_t keys[DECK_KEYS_PER_PAGE];
 } deck_profile_t;
@@ -64,3 +65,8 @@ esp_err_t deck_profiles_reset_defaults(void);
  * @brief Export current profiles to /sdcard/anna/deck.json (requires mounted MicroSD)
  */
 esp_err_t deck_profiles_export_sd(void);
+
+/**
+ * @brief Import profiles from /sdcard/anna/deck.json into /user/deck.json (requires mounted MicroSD)
+ */
+esp_err_t deck_profiles_import_sd(void);

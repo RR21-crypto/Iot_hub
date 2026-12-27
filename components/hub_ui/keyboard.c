@@ -500,9 +500,26 @@ lv_obj_t *ui_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const char *e
     lv_obj_set_style_text_color(letter, lv_color_white(), 0);
     lv_obj_center(letter);
     lv_obj_add_event_cb(k->preview, preview_deleted, LV_EVENT_DELETE, k);
+    lv_obj_set_user_data(kb, k);
     lv_obj_add_event_cb(kb, deleted, LV_EVENT_DELETE, k);
     gestures_set_keyboard_open(true);
     lv_obj_add_state(textarea, LV_STATE_FOCUSED);
     show_page(kb, k, LETTERS);
     return kb;
+}
+
+void ui_keyboard_set_textarea(lv_obj_t *kb, lv_obj_t *textarea)
+{
+    if (!kb || !textarea) {
+        return;
+    }
+    keyboard_t *k = lv_obj_get_user_data(kb);
+    if (!k) {
+        return;
+    }
+    if (k->textarea && k->textarea != textarea) {
+        lv_obj_remove_state(k->textarea, LV_STATE_FOCUSED);
+    }
+    k->textarea = textarea;
+    lv_obj_add_state(textarea, LV_STATE_FOCUSED);
 }

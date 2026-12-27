@@ -179,14 +179,26 @@ static void save_clicked(lv_event_t *e)
     }
 }
 
-static void delete_clicked(lv_event_t *e)
+static void confirm_note_delete(void *unused)
 {
+    (void)unused;
     n.editing = false;      // prevent Home gesture from saving a deleted note
     if (n.id) {
         notes_store_delete(n.id);
         n.id = 0;
     }
     lv_async_call(back_to_list, NULL);
+}
+
+static void delete_clicked(lv_event_t *e)
+{
+    (void)e;
+    if (!n.id && (!n.textarea || lv_textarea_get_text(n.textarea)[0] == '\0')) {
+        confirm_note_delete(NULL);
+        return;
+    }
+    ui_confirm("Delete note?", "Permanently remove this note?",
+               LV_SYMBOL_TRASH " Delete", true, confirm_note_delete, NULL);
 }
 
 static void update_counter(void)

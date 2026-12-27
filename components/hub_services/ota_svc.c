@@ -6,8 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_app_desc.h"
 #include "esp_check.h"
@@ -278,6 +280,42 @@ static esp_err_t check_get(httpd_req_t *req)
 }
 
 static volatile bool updating;
+static SemaphoreHandle_t ota_mutex;
+static char last_err_msg[64];
+
+static void set_ota_err(const char *msg)
+{
+    strlcpy(last_err_msg, msg ? msg : "Update failed", sizeof(last_err_msg));
+}
+
+static bool ota_lock_try(void)
+{
+    if (!ota_mutex) {
+        ota_mutex = xSemaphoreCreateMutex();
+        if (!ota_mutex) {
+            return false;
+        }
+    }
+    if (xSemaphoreTake(ota_mutex, 0) != pdTRUE) {
+        return false;
+    }
+    updating = true;
+    last_err_msg[0] = '\0';
+    return true;
+}
+
+static void ota_unlock(void)
+{
+    updating = false;
+    if (ota_mutex) {
+        xSemaphoreGive(ota_mutex);
+    }
+}
+
+const char *ota_svc_last_error(void)
+{
+    return last_err_msg[0] ? last_err_msg : NULL;
+}
 
 static esp_err_t fail_http(httpd_req_t *req, const esp_partition_t *wipe_part, esp_ota_handle_t ota,
                            psa_hash_operation_t *hash_op, bool notify_ui,
@@ -294,6 +332,7 @@ static esp_err_t fail_http(httpd_req_t *req, const esp_partition_t *wipe_part, e
         invalidate_rejected_slot(wipe_part);
     }
     if (notify_ui) {
+        set_ota_err(msg);
         hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
     }
     httpd_resp_set_status(req, status);
@@ -400,12 +439,14 @@ static esp_err_t receive_update(httpd_req_t *req)
 
     if (esp_ota_end(ota) != ESP_OK) {
         invalidate_rejected_slot(part);
+        set_ota_err("Invalid firmware image");
         hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "Invalid ESP-IDF image.");
     }
     if (esp_ota_set_boot_partition(part) != ESP_OK) {
         invalidate_rejected_slot(part);
+        set_ota_err("Could not switch boot slot");
         hub_events_post(HUB_EVT_OTA_PROGRESS, -1);
         return httpd_resp_send_500(req);
     }
@@ -420,9 +461,12 @@ static esp_err_t receive_update(httpd_req_t *req)
 
 static esp_err_t update_post(httpd_req_t *req)
 {
-    updating = true;
+    if (!ota_lock_try()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "An update is already running.");
+    }
     esp_err_t err = receive_update(req);    // restarts the board when the update is installed
-    updating = false;
+    ota_unlock();
     return err;
 }
 
@@ -444,6 +488,7 @@ static esp_err_t install_file(const char *path)
     bool sd_lease = false;
     if (is_sd_path(path)) {
         if (!sd_svc_io_begin()) {
+            set_ota_err("MicroSD card not available");
             ESP_LOGE(TAG, "SD not available for %s", path);
             return ESP_ERR_INVALID_STATE;
         }
@@ -460,12 +505,14 @@ static esp_err_t install_file(const char *path)
     esp_err_t err = ESP_FAIL;
 
     if (!part) {
+        set_ota_err("No update partition");
         err = ESP_ERR_NOT_FOUND;
         goto cleanup;
     }
 
     f = fopen(path, "rb");
     if (!f) {
+        set_ota_err("Cannot open update file");
         ESP_LOGE(TAG, "cannot open %s", path);
         err = ESP_ERR_NOT_FOUND;
         goto cleanup;
@@ -473,12 +520,14 @@ static esp_err_t install_file(const char *path)
 
     anna_ota_hdr_t hdr;
     if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
+        set_ota_err("Update file is too short");
         err = ESP_ERR_INVALID_SIZE;
         goto cleanup;
     }
 
     const char *err_msg = "Invalid package";
     if (!validate_header(&hdr, part->size, &err_msg)) {
+        set_ota_err(err_msg);
         ESP_LOGE(TAG, "%s: %s", path, err_msg);
         err = ESP_ERR_INVALID_ARG;
         goto cleanup;
@@ -529,6 +578,7 @@ static esp_err_t install_file(const char *path)
         goto cleanup;
     }
     if (!verify_signature(&hdr, computed_sha, &err_msg)) {
+        set_ota_err(err_msg);
         ESP_LOGE(TAG, "%s: %s", path, err_msg);
         err = ESP_ERR_INVALID_STATE;
         goto cleanup;
@@ -537,12 +587,15 @@ static esp_err_t install_file(const char *path)
     err = esp_ota_end(ota);
     ota = 0;
     if (err != ESP_OK) {
+        set_ota_err("Invalid firmware image");
         goto cleanup;
     }
     err = esp_ota_set_boot_partition(part);
     if (err == ESP_OK) {
         wrote_flash = false;
         ESP_LOGI(TAG, "verified %s and set boot partition %s", path, part->label);
+    } else {
+        set_ota_err("Could not switch boot slot");
     }
 
 cleanup:
@@ -562,14 +615,20 @@ cleanup:
     if (sd_lease) {
         sd_svc_io_end();
     }
+    if (err != ESP_OK && !last_err_msg[0]) {
+        set_ota_err("Update file failed");
+    }
     return err;
 }
 
 esp_err_t ota_svc_install_file(const char *path)
 {
-    updating = true;
+    if (!ota_lock_try()) {
+        set_ota_err("An update is already running");
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t err = install_file(path);
-    updating = false;
+    ota_unlock();
     return err;
 }
 
@@ -659,16 +718,36 @@ static esp_err_t sd_upload_post(httpd_req_t *req)
     }
     if (f) {
         bool flush_ok = (err == ESP_OK) && (fflush(f) == 0) && (ferror(f) == 0);
+        if (flush_ok) {
+            fsync(fileno(f));
+        }
         if (fclose(f) != 0 || !flush_ok) {
             err = ESP_FAIL;
         }
     }
     free(buf);
     if (err == ESP_OK) {
-        unlink(dest);
-        if (rename(tmp, dest) != 0) {
-            unlink(tmp);
-            err = ESP_FAIL;
+        char bak[136];
+        snprintf(bak, sizeof(bak), "%s.bak", dest);
+        struct stat st;
+        bool had_old = (stat(dest, &st) == 0);
+        if (had_old) {
+            unlink(bak);
+            if (rename(dest, bak) != 0) {
+                unlink(tmp);
+                err = ESP_FAIL;
+            }
+        }
+        if (err == ESP_OK) {
+            if (rename(tmp, dest) != 0) {
+                if (had_old) {
+                    rename(bak, dest);
+                }
+                unlink(tmp);
+                err = ESP_FAIL;
+            } else if (had_old) {
+                unlink(bak);
+            }
         }
     } else {
         unlink(tmp);

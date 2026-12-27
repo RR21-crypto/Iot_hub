@@ -288,12 +288,19 @@ void mqtt_svc_get_status(mqtt_svc_status_t *out)
 
 esp_err_t mqtt_svc_set_config(const char *uri, const char *user, const char *pass, bool en)
 {
+    if (uri && uri[0] && strncmp(uri, "mqtt://", 7) != 0 && strncmp(uri, "mqtts://", 8) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
     _lock_acquire(&api_lock);
     client_stop_locked();
     portENTER_CRITICAL(&lock);
     strlcpy(broker_uri, uri ? uri : "", sizeof(broker_uri));
-    strlcpy(broker_user, user ? user : "", sizeof(broker_user));
-    strlcpy(broker_pass, pass ? pass : "", sizeof(broker_pass));
+    if (user && user[0]) {
+        strlcpy(broker_user, user, sizeof(broker_user));
+    }
+    if (pass && pass[0]) {
+        strlcpy(broker_pass, pass, sizeof(broker_pass));
+    }
     enabled = en;
     portEXIT_CRITICAL(&lock);
     esp_err_t err = save_nvs();

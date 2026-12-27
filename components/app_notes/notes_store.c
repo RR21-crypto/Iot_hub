@@ -151,16 +151,14 @@ esp_err_t notes_store_save(uint32_t *id, const char *text)
 
     char path[NOTE_PATH_LEN];
     note_path(path, sizeof(path), *id);
-    FILE *f = fopen(path, "w");
-    if (!f) {
-        ESP_LOGE(TAG, "cannot write %s", path);
-        return ESP_FAIL;
-    }
     size_t len = strlen(text);
-    bool ok = fwrite(text, 1, len, f) == len;
-    fclose(f);
+    esp_err_t err = storage_write_atomic(path, text, len);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "cannot write %s", path);
+        return err;
+    }
     ESP_LOGI(TAG, "saved note %lu (%u bytes)", (unsigned long)*id, (unsigned)len);
-    return ok ? ESP_OK : ESP_FAIL;
+    return ESP_OK;
 }
 
 esp_err_t notes_store_delete(uint32_t id)
