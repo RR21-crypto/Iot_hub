@@ -61,12 +61,17 @@ typedef struct {
 } bt_svc_status_t;
 
 /**
- * @brief Turn Bluetooth on or off. Blocks until done: usually a few ms, up to 2 s when a connected
+ * @brief Turn Bluetooth on or off and remember it for the next start. Blocks until done: usually a few ms, up to 2 s when a connected
  *        peer went out of range.
  *
  * @return ESP_ERR_NO_MEM: too little internal RAM; ESP_ERR_INVALID_STATE: firmware update running
  */
 esp_err_t bt_svc_set_enabled(bool enabled);
+
+/**
+ * @brief Turn Bluetooth on again if it was on before the restart. Call once, after WiFi started.
+ */
+esp_err_t bt_svc_restore(void);
 
 bool bt_svc_is_enabled(void);
 

@@ -20,4 +20,9 @@ bool quick_panel_is_open(void);
  */
 void quick_panel_refresh(void);
 
+/**
+ * @brief A WiFi scan is over: list the networks if the WiFi card is open
+ */
+void quick_panel_wifi_scanned(void);
+
 void quick_panel_apply_theme(void);

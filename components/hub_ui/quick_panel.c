@@ -17,6 +17,7 @@
 #include "ui/ridge.h"
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
+#include "ui/notif_shade.h"
 #include "ui/quick_panel.h"
 
 #define ANIM_MS         240
@@ -63,6 +64,8 @@ static lv_obj_t *sys_value[4];
 static lv_obj_t *sheet;         // expanded One UI-style popup card, NULL when closed
 static lv_obj_t *sheet_sw_lbl;  // mutated in place on switch toggles (no flash)
 static lv_obj_t *sheet_info_lbl;
+static lv_obj_t *sheet_nets;    // networks in the WiFi card
+static enum { SCAN_WANTED, SCAN_RUNNING, SCAN_DONE } sheet_scan;
 static int sheet_tile = -1;
 static lv_timer_t *refresh_timer;
 static bool is_open;
@@ -234,6 +237,7 @@ static void sheet_close(void)
         sheet = NULL;
         sheet_sw_lbl = NULL;
         sheet_info_lbl = NULL;
+        sheet_nets = NULL;
         sheet_tile = -1;
     }
 }
@@ -284,9 +288,98 @@ static void sheet_update_wifi(void)
         } else if (st.state == WIFI_SVC_CONNECTING) {
             lv_label_set_text_fmt(sheet_info_lbl, "Connecting to %s...", st.ssid);
         } else {
-            set_text(sheet_info_lbl, "Tap Details to scan and join a network.");
+            set_text(sheet_info_lbl, st.state == WIFI_SVC_OFF    ? "Turn on to see the networks near you."
+                                   : st.state == WIFI_SVC_FAILED ? st.fail_reason
+                                                                 : "Choose a network");
         }
     }
+}
+
+static void nets_message(const char *text)
+{
+    lv_obj_clean(sheet_nets);
+    lv_obj_t *lbl = lv_label_create(sheet_nets);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_font(lbl, &ui_font_16, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+}
+
+// Called every second: the radio may refuse a scan while it starts or connects
+static void sheet_scan_try(void)
+{
+    if (!sheet_nets) {
+        return;
+    }
+    if (!wifi_svc_is_enabled()) {
+        lv_obj_clean(sheet_nets);
+        sheet_scan = SCAN_WANTED;
+    } else if (sheet_scan == SCAN_WANTED) {
+        if (lv_obj_get_child_count(sheet_nets) == 0) {
+            nets_message("Looking for networks...");
+        }
+        if (wifi_svc_scan_start() == ESP_OK) {
+            sheet_scan = SCAN_RUNNING;
+        }
+    }
+}
+
+static void net_clicked(lv_event_t *e)
+{
+    lv_obj_t *row = lv_event_get_target_obj(e);
+    const char *ssid = lv_label_get_text(lv_obj_get_child(row, 1));
+    if (lv_event_get_user_data(e)) {        // needs a password: Settings has the keyboard page
+        char topic[48];
+        lv_snprintf(topic, sizeof(topic), "wifi:%s", ssid);
+        open_settings_topic(topic);
+    } else {
+        wifi_svc_connect(ssid, "");
+        sheet_update_wifi();
+    }
+}
+
+void quick_panel_wifi_scanned(void)
+{
+    if (!sheet_nets) {
+        return;
+    }
+    sheet_scan = SCAN_DONE;
+    wifi_svc_ap_t *aps = lv_malloc(WIFI_SVC_MAX_APS * sizeof(*aps));
+    int n = aps ? wifi_svc_scan_results(aps, WIFI_SVC_MAX_APS) : 0;
+    if (n == 0) {
+        nets_message("No networks found");
+        lv_free(aps);
+        return;
+    }
+    wifi_svc_status_t st;
+    wifi_svc_get_status(&st);
+    lv_obj_clean(sheet_nets);
+    for (int i = 0; i < n; i++) {
+        bool joined = st.state == WIFI_SVC_CONNECTED && lv_strcmp(st.ssid, aps[i].ssid) == 0;
+        lv_obj_t *row = lv_obj_create(sheet_nets);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, lv_pct(100), 44);
+        lv_obj_set_style_radius(row, 12, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(UI_COLOR_TRACK), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_PRESS_LOCK);        // sliding off a row is not a tap
+        if (!joined) {
+            lv_obj_add_event_cb(row, net_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)aps[i].secure);
+        }
+        const char *text[3] = { LV_SYMBOL_WIFI, aps[i].ssid, joined ? LV_SYMBOL_OK : aps[i].secure ? "" : "open" };
+        for (int j = 0; j < 3; j++) {
+            lv_obj_t *lbl = lv_label_create(row);
+            lv_label_set_text(lbl, text[j]);
+            lv_obj_set_style_text_font(lbl, j == 2 && !joined ? &ui_font_14 : &ui_font_20, 0);
+            uint32_t color = j == 1 ? UI_COLOR_TEXT : j == 0 && aps[i].rssi <= -70 ? ui_palette()->icon_off : UI_COLOR_ACCENT;
+            lv_obj_set_style_text_color(lbl, lv_color_hex(color), 0);
+            lv_obj_align(lbl, j == 2 ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, j == 1 ? 42 : j == 0 ? 6 : -8, 0);
+            if (j == 1) {
+                lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
+                lv_obj_set_size(lbl, 270, lv_font_get_line_height(&ui_font_20));
+            }
+        }
+    }
+    lv_free(aps);
 }
 
 static void sheet_update_bt(void)
@@ -307,7 +400,16 @@ static void sheet_wifi_sw(lv_event_t *e)
 {
     wifi_svc_set_enabled(lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED));
     quick_panel_refresh();
-    sheet_update_wifi();
+}
+
+static void report_bt_error(esp_err_t err)
+{
+    if (err != ESP_OK) {
+        notif_shade_push(LV_SYMBOL_BLUETOOTH, "Bluetooth",
+                         err == ESP_ERR_NO_MEM          ? "Not enough memory for Bluetooth, try again"
+                         : err == ESP_ERR_INVALID_STATE ? "Bluetooth is not available right now"
+                                                        : "Bluetooth error", true);
+    }
 }
 
 static void sheet_bt_sw(lv_event_t *e)
@@ -315,13 +417,7 @@ static void sheet_bt_sw(lv_event_t *e)
     lv_obj_t *sw = lv_event_get_target_obj(e);
     esp_err_t err = bt_svc_set_enabled(lv_obj_has_state(sw, LV_STATE_CHECKED));
     quick_panel_refresh();
-    if (err == ESP_ERR_NO_MEM) {
-        ui_toast_show("Not enough memory for Bluetooth, try again");
-    } else if (err == ESP_ERR_INVALID_STATE) {
-        ui_toast_show("Bluetooth is not available right now");
-    } else if (err != ESP_OK) {
-        ui_toast_show("Bluetooth error");
-    }
+    report_bt_error(err);
     bt_svc_status_t st;
     bt_svc_get_status(&st);
     lv_obj_set_state(sw, LV_STATE_CHECKED, st.enabled);
@@ -475,6 +571,17 @@ static void sheet_open(int tile_id)
         lv_obj_set_style_text_font(sheet_info_lbl, &ui_font_16, 0);
         lv_obj_set_style_text_color(sheet_info_lbl, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
         sheet_update_wifi();
+        lv_obj_set_style_pad_row(body, 4, 0);
+        sheet_nets = lv_obj_create(body);
+        lv_obj_remove_style_all(sheet_nets);
+        lv_obj_set_width(sheet_nets, lv_pct(100));
+        lv_obj_set_flex_grow(sheet_nets, 1);
+        lv_obj_set_flex_flow(sheet_nets, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_scroll_dir(sheet_nets, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(sheet_nets, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_remove_flag(sheet_nets, LV_OBJ_FLAG_GESTURE_BUBBLE);     // scrolling must not close the card
+        sheet_scan = SCAN_WANTED;
+        sheet_scan_try();
     } else if (tile_id == BT) {
         bt_svc_status_t st;
         bt_svc_get_status(&st);
@@ -576,13 +683,7 @@ static void bt_clicked(lv_event_t *e)
 {
     esp_err_t err = bt_svc_set_enabled(!bt_svc_is_enabled());
     quick_panel_refresh();
-    if (err == ESP_ERR_NO_MEM) {
-        ui_toast_show("Not enough memory for Bluetooth, try again");
-    } else if (err == ESP_ERR_INVALID_STATE) {
-        ui_toast_show("Bluetooth is not available right now");
-    } else if (err != ESP_OK) {
-        ui_toast_show("Bluetooth error");
-    }
+    report_bt_error(err);
 }
 
 static void sd_clicked(lv_event_t *e)
@@ -867,4 +968,8 @@ void quick_panel_refresh(void)
     bool night = ui_night_is_enabled();
     tile_set(NIGHT, night, mode == UI_LOOK_AUTO ? (night ? "Auto (On)" : "Auto (Off)") : (night ? "On" : "Off"));
     refresh_system();
+    if (sheet_tile == WIFI) {
+        sheet_update_wifi();
+        sheet_scan_try();
+    }
 }

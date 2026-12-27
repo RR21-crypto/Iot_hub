@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nimble/nimble_port.h"
+#include "nvs.h"
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -30,6 +31,9 @@
 void ble_store_config_init(void);
 
 static const char *TAG = "bt_svc";
+
+#define NVS_NS      "bt"
+#define NVS_KEY_ON  "on"        // the user's choice, restored after a restart
 
 // 128-bit UUIDs, written little-endian: 414e4e41-xxxx-4875-6200-000000000000 ("ANNA ... Hub")
 #define ANNA_UUID(x)    BLE_UUID128_INIT(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x62, \
@@ -571,10 +575,46 @@ static esp_err_t set_enabled(bool enabled)
     return ret;
 }
 
+static void save_choice(bool on)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, NVS_KEY_ON, on);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "on/off not saved: %s", esp_err_to_name(err));
+    }
+}
+
 esp_err_t bt_svc_set_enabled(bool enabled)
 {
     _lock_acquire(&api_lock);
     esp_err_t err = set_enabled(enabled);
+    if (err == ESP_OK) {
+        save_choice(enabled);
+    }
+    _lock_release(&api_lock);
+    return err;
+}
+
+esp_err_t bt_svc_restore(void)
+{
+    nvs_handle_t nvs;
+    uint8_t on = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &nvs) == ESP_OK) {
+        nvs_get_u8(nvs, NVS_KEY_ON, &on);
+        nvs_close(nvs);
+    }
+    if (!on) {
+        return ESP_OK;
+    }
+    _lock_acquire(&api_lock);
+    esp_err_t err = set_enabled(true);      // a failure keeps the choice for the next restart
     _lock_release(&api_lock);
     return err;
 }

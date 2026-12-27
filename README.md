@@ -29,7 +29,7 @@ chess) running as a self-contained modular app (`components/app_games/`) at 30+ 
 3. Add your own apps (see [Adding an app](#adding-an-app)) and services (a worker task that posts
    events via `hub_events_post()`).
 
-## Features (v2.1.0.0)
+## Features (v2.1.0.2)
 
 ### Ridge UI & System Navigation
 - **Baked Frosted-Glass Launcher & Drag-and-Drop Dock:** synchronous fast Ridge baking (zero
