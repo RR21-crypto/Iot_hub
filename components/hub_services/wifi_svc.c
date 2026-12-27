@@ -161,7 +161,6 @@ static void rollback_new_network(bool wrong_pw, const char *reason)
     char tried[WIFI_SVC_SSID_LEN];
     copy_ssid_str(tried, sizeof(tried), pending_cfg.sta.ssid);
 
-    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
     if (has_prev_cfg) {
         char prev_ssid[WIFI_SVC_SSID_LEN];
         copy_ssid_str(prev_ssid, sizeof(prev_ssid), prev_cfg.sta.ssid);
@@ -295,10 +294,7 @@ static void ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (try_timer) {
             esp_timer_stop(try_timer);
         }
-        // New credentials proven: persist to NVS now
-        esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-        esp_wifi_set_config(WIFI_IF_STA, &pending_cfg);
-        has_prev_cfg = false;
+        has_prev_cfg = false;       // proven: the new network stays saved
     }
 
     portENTER_CRITICAL(&status_lock);
@@ -382,7 +378,8 @@ esp_err_t wifi_svc_connect(const char *ssid, const char *password)
         esp_timer_stop(try_timer);
     }
 
-    // Preserve the previously proven config in RAM until the new network gets an IP
+    // Keep the last working network until the new one has an IP. The new one goes to flash right away:
+    // with WIFI_STORAGE_RAM the driver would skip the later write ("nothing changed") and lose it.
     if (!trying_new) {
         wifi_config_t cur = { 0 };
         if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0]) {
@@ -398,7 +395,6 @@ esp_err_t wifi_svc_connect(const char *ssid, const char *password)
     retry_backoff_s = WIFI_RETRY_MIN_S;
 
     esp_wifi_disconnect();
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &pending_cfg);
     if (err != ESP_OK) {
         rollback_new_network(false, "Config error");
@@ -425,7 +421,6 @@ esp_err_t wifi_svc_forget(void)
     }
     trying_new = false;
     has_prev_cfg = false;
-    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &cfg), TAG, "set config failed");
     esp_wifi_disconnect();
     portENTER_CRITICAL(&status_lock);
@@ -450,7 +445,6 @@ esp_err_t wifi_svc_set_enabled(bool enabled)
         }
         if (trying_new) {
             trying_new = false;
-            esp_wifi_set_storage(WIFI_STORAGE_FLASH);
             if (has_prev_cfg) {
                 esp_wifi_set_config(WIFI_IF_STA, &prev_cfg);
                 has_prev_cfg = false;

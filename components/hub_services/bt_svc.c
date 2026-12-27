@@ -440,6 +440,29 @@ static void set_alert(const char *text)
     portEXIT_CRITICAL(&lock);
 }
 
+// A device that still has an old pairing (removed here) tries again and again: tell the user how to fix it, once
+static void note_rejected(const ble_addr_t *addr)
+{
+    static bool told;
+    static ble_addr_t last;
+    static int64_t first_us;
+    static int tries;
+    int64_t now = esp_timer_get_time();
+    if (told) {
+        return;
+    }
+    if (tries == 0 || !addr_eq(&last, addr) || now - first_us > FAIL_WINDOW_US) {
+        last = *addr;
+        first_us = now;
+        tries = 0;
+    }
+    if (++tries >= FAIL_LIMIT) {
+        told = true;
+        set_alert("A device with an old pairing keeps trying. Remove 'Anna Hub' on it, then pair again in Settings > Bluetooth.");
+        hub_events_post(HUB_EVT_BT_CHANGED, 0);
+    }
+}
+
 static void update_status(bool connected, const ble_addr_t *peer)
 {
     portENTER_CRITICAL(&lock);
@@ -487,6 +510,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                 bool bonded = peer_is_bonded(&desc.peer_id_addr, &total_bonds);
                 if (!bonded && total_bonds > 0 && !pairing_is_open()) {
                     ESP_LOGW(TAG, "rejecting unbonded peer outside pairing window");
+                    note_rejected(&desc.peer_id_addr);
                     prefer_bonded = true;
                     ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
                     break;
@@ -526,6 +550,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             if (event->enc_change.status == 0) {
                 link_encrypted = true;
                 fail_clear(&desc.peer_id_addr);
+                pairing_until_us = 0;       // paired: the window has done its job
+                esp_timer_stop(pairing_timer);
                 update_status(true, &desc.peer_id_addr);
             } else {
                 int64_t now = esp_timer_get_time();

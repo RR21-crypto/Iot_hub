@@ -24,6 +24,8 @@ static const char *TAG = "notes_app";
 #define CARD_W      220
 #define CARD_H      124
 
+#define COUNTER_FROM    800     // bytes: from here on the title shows how much is left
+
 static struct {
     lv_obj_t *root;         // the app area
     lv_obj_t *textarea;     // editor only
@@ -31,6 +33,7 @@ static struct {
     bool editing;
     bool loading;
     bool limit_shown;
+    bool limit_hit;
     uint32_t id;            // note being edited, 0 = new
     uint32_t open_id;       // note to open on the next show_editor() call
     uint32_t orig_crc;
@@ -207,7 +210,7 @@ static void update_counter(void)
         return;
     }
     size_t bytes = strlen(lv_textarea_get_text(n.textarea));
-    if (bytes >= 800) {
+    if (bytes >= COUNTER_FROM) {
         char buf[24];
         snprintf(buf, sizeof(buf), "%u / %u", (unsigned)bytes, (unsigned)(NOTES_MAX_LEN - 1));
         ui_app_title_set(n.root, buf);
@@ -216,6 +219,17 @@ static void update_counter(void)
         ui_app_title_set(n.root, n.id ? "Edit note" : "New note");
         n.limit_shown = false;
     }
+}
+
+// The keyboard switches redrawing off while it edits the text, so the title and toast come right after
+static void counter_async(void *unused)
+{
+    (void)unused;
+    if (n.limit_hit) {
+        n.limit_hit = false;
+        ui_toast_show("Note limit reached");
+    }
+    update_counter();
 }
 
 static void text_changed(lv_event_t *e)
@@ -231,10 +245,12 @@ static void text_changed(lv_event_t *e)
         }
         n.loading = false;
         bytes = strlen(lv_textarea_get_text(n.textarea));
-        ui_toast_show("Note limit reached");
+        n.limit_hit = true;
     }
     n.last_bytes = bytes;
-    update_counter();
+    if (bytes >= COUNTER_FROM || n.limit_shown || n.limit_hit) {
+        lv_async_call(counter_async, NULL);
+    }
 }
 
 static void hide_keyboard(lv_event_t *e)
@@ -355,6 +371,7 @@ static void notes_destroy(void)
 {
     lv_async_call_cancel(back_to_list, NULL);
     lv_async_call_cancel(show_editor, NULL);
+    lv_async_call_cancel(counter_async, NULL);
     if (n.editing) {
         save_current();     // going home keeps what was typed
     }
