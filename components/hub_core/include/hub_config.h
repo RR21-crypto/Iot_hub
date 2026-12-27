@@ -4,7 +4,6 @@
 #pragma once
 
 #define APP_DISPLAY_NAME            "Anna Hub"
-#define APP_TIMEZONE                "WIB-7"
 // Tried in this order; some home networks cannot reach pool.ntp.org
 #define APP_NTP_SERVERS             "time.cloudflare.com", "time.windows.com", "pool.ntp.org"
 

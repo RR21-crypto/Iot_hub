@@ -233,6 +233,9 @@ static bool parse_forecast(const char *json, weather_t *out)
                 .wday = cJSON_IsString(date) ? wday_of(date->valuestring) : 0,
             };
         }
+        const cJSON *off = cJSON_GetObjectItem(root, "utc_offset_seconds");
+        out->has_utc_offset = cJSON_IsNumber(off);
+        out->utc_offset_s = out->has_utc_offset ? off->valueint : 0;
         out->fetched_us = esp_timer_get_time();
     }
     cJSON_Delete(root);

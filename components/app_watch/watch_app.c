@@ -406,6 +406,8 @@ static void watch_event(hub_event_id_t event, int arg)
     (void)arg;
     if (event == HUB_EVT_THEME_CHANGED && tabview) {
         restore_tab = (int)lv_tabview_get_tab_active(tabview);
+    } else if (event == HUB_EVT_TIME_SYNCED && lbl_clock) {
+        clock_update();
     }
 }
 

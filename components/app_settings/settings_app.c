@@ -18,6 +18,8 @@
 #include "services/ota_svc.h"
 #include "services/sd_svc.h"
 #include "services/storage.h"
+#include "services/time_svc.h"
+#include "services/weather_svc.h"
 #include "services/wifi_svc.h"
 #include "ui/keyboard.h"
 #include "ui/motion.h"
@@ -25,7 +27,7 @@
 #include "ui/ui_common.h"
 #include "ui/ui_sound.h"
 
-typedef enum { PAGE_WIFI, PAGE_BT, PAGE_DISPLAY, PAGE_UPDATE, PAGE_STORAGE, PAGE_SYSTEM, PAGE_COUNT, PAGE_MENU } page_t;
+typedef enum { PAGE_WIFI, PAGE_BT, PAGE_DISPLAY, PAGE_TIME, PAGE_UPDATE, PAGE_STORAGE, PAGE_SYSTEM, PAGE_COUNT, PAGE_MENU } page_t;
 
 static lv_obj_t *root;
 static page_t page;
@@ -43,6 +45,11 @@ static lv_obj_t *btn_pair;
 static lv_obj_t *list_bonds;
 static bt_bond_info_t bonds[8];
 static int bond_count;
+static lv_obj_t *lbl_tz_info;
+static lv_obj_t *lbl_tz_val;
+static lv_obj_t *tz_manual_row;
+static lv_obj_t *lbl_time_preview;
+static lv_obj_t *lbl_date_preview;
 static lv_obj_t *lbl_update;
 static lv_obj_t *lbl_memory;
 static lv_obj_t *lbl_uptime;
@@ -688,6 +695,131 @@ static void system_page(void)
     update_system();
 }
 
+/* ---------- Date and time ---------- */
+
+static void update_time_page(void)
+{
+    if (page != PAGE_TIME) {
+        return;
+    }
+    bool auto_tz = true;
+    int tz_min = 420;
+    time_svc_get_zone(&auto_tz, &tz_min);
+    char off[16];
+    time_svc_format_offset(tz_min, off, sizeof(off));
+    if (lbl_tz_info) {
+        if (auto_tz) {
+            lv_label_set_text_fmt(lbl_tz_info, "From your Weather city: %s", off);
+        } else {
+            lv_label_set_text(lbl_tz_info, "Manual time zone (-12 to +14 hours)");
+        }
+    }
+    if (lbl_tz_val) {
+        lv_label_set_text(lbl_tz_val, off);
+    }
+    if (tz_manual_row) {
+        if (auto_tz) {
+            lv_obj_add_flag(tz_manual_row, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(tz_manual_row, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (lbl_time_preview && lbl_date_preview) {
+        struct tm now;
+        if (time_svc_now(&now)) {
+            static const char *const days[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+            char tbuf[12];
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d", now.tm_hour, now.tm_min, now.tm_sec);
+            ui_digits_set_text(lbl_time_preview, tbuf);
+            lv_label_set_text_fmt(lbl_date_preview, "%s, %02d-%02d-%04d",
+                                  days[now.tm_wday % 7], now.tm_mday, now.tm_mon + 1, now.tm_year + 1900);
+        } else {
+            ui_digits_set_text(lbl_time_preview, "--:--:--");
+            lv_label_set_text(lbl_date_preview, "Waiting for clock");
+        }
+    }
+}
+
+static void tz_auto_changed(lv_event_t *e)
+{
+    bool on = lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED);
+    int cur_min = 420;
+    time_svc_get_zone(NULL, &cur_min);
+    if (on) {
+        weather_t w;
+        if (weather_svc_get(&w) && w.has_utc_offset) {
+            cur_min = w.utc_offset_s / 60;
+        }
+        time_svc_set_zone(true, cur_min);
+        weather_svc_refresh();
+    } else {
+        int hours = (cur_min >= 0) ? ((cur_min + 30) / 60) : ((cur_min - 30) / 60);
+        hours = LV_CLAMP(-12, hours, 14);
+        time_svc_set_zone(false, hours * 60);
+    }
+    update_time_page();
+}
+
+static void tz_step_clicked(lv_event_t *e)
+{
+    int delta_h = (int)(intptr_t)lv_event_get_user_data(e);
+    int cur_min = 420;
+    time_svc_get_zone(NULL, &cur_min);
+    int hours = (cur_min >= 0) ? ((cur_min + 30) / 60) : ((cur_min - 30) / 60);
+    hours = LV_CLAMP(-12, hours + delta_h, 14);
+    time_svc_set_zone(false, hours * 60);
+    update_time_page();
+}
+
+static void time_page(void)
+{
+    bool auto_tz = true;
+    int tz_min = 420;
+    time_svc_get_zone(&auto_tz, &tz_min);
+
+    lv_obj_t *card = ui_card_create(root, "Time zone");
+    lv_obj_t *top = row_create(card);
+    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *lbl = lv_label_create(top);
+    lv_label_set_text(lbl, "Automatic");
+    lv_obj_t *sw = lv_switch_create(top);
+    lv_obj_set_size(sw, 60, 32);
+    lv_obj_set_state(sw, LV_STATE_CHECKED, auto_tz);
+    lv_obj_add_event_cb(sw, tz_auto_changed, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lbl_tz_info = info_label_create(card);
+    lv_obj_set_style_text_font(lbl_tz_info, &ui_font_16, 0);
+    lv_obj_set_style_text_color(lbl_tz_info, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+
+    tz_manual_row = row_create(card);
+    lv_obj_set_flex_align(tz_manual_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *b_minus = lv_button_create(tz_manual_row);
+    lv_obj_set_size(b_minus, 84, 48);
+    lv_obj_add_event_cb(b_minus, tz_step_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
+    lv_obj_t *lm = lv_label_create(b_minus);
+    lv_label_set_text(lm, LV_SYMBOL_MINUS);
+    lv_obj_center(lm);
+
+    lbl_tz_val = lv_label_create(tz_manual_row);
+    lv_obj_set_style_text_font(lbl_tz_val, &ui_font_24, 0);
+    lv_obj_set_style_text_color(lbl_tz_val, lv_color_hex(UI_COLOR_TEXT), 0);
+
+    lv_obj_t *b_plus = lv_button_create(tz_manual_row);
+    lv_obj_set_size(b_plus, 84, 48);
+    lv_obj_add_event_cb(b_plus, tz_step_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)1);
+    lv_obj_t *lp = lv_label_create(b_plus);
+    lv_label_set_text(lp, LV_SYMBOL_PLUS);
+    lv_obj_center(lp);
+
+    lv_obj_t *preview = ui_card_create(root, "Current time");
+    lv_obj_set_flex_align(preview, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lbl_time_preview = ui_digits_create(preview, &ui_font_48);
+    lbl_date_preview = lv_label_create(preview);
+    lv_obj_set_style_text_font(lbl_date_preview, &ui_font_16, 0);
+    lv_obj_set_style_text_color(lbl_date_preview, lv_color_hex(UI_COLOR_TEXT_DIM), 0);
+    update_time_page();
+}
+
 /* ---------- menu ---------- */
 
 static const struct {
@@ -699,6 +831,7 @@ static const struct {
     [PAGE_WIFI]    = { LV_SYMBOL_WIFI, "WiFi", 0x3585AD, wifi_page },
     [PAGE_BT]      = { LV_SYMBOL_BLUETOOTH, "Bluetooth", 0x2A6F9E, bt_page },
     [PAGE_DISPLAY] = { LV_SYMBOL_EYE_OPEN, "Display and sound", 0xB8643C, display_page },
+    [PAGE_TIME]    = { LV_SYMBOL_BELL, "Date and time", 0x1D6A73, time_page },
     [PAGE_UPDATE]  = { LV_SYMBOL_DOWNLOAD, "Update", 0x4F8446, update_page },
     [PAGE_STORAGE] = { LV_SYMBOL_SD_CARD, "Storage", 0xB9831F, storage_page },
     [PAGE_SYSTEM]  = { LV_SYMBOL_SETTINGS, "System", 0x68787F, system_page },
@@ -715,6 +848,13 @@ static void update_menu(void)
     bt_svc_get_status(&bt);
     sd_status_t sd;
     sd_svc_get_status(&sd);
+    bool auto_tz = true;
+    int tz_min = 420;
+    time_svc_get_zone(&auto_tz, &tz_min);
+    char tz_off[16], tz_txt[32];
+    time_svc_format_offset(tz_min, tz_off, sizeof(tz_off));
+    snprintf(tz_txt, sizeof(tz_txt), auto_tz ? "%s, auto" : "%s", tz_off);
+
     ui_look_mode_t lm = ui_look_mode_get();
     const char *disp_text = lm == UI_LOOK_NIGHT ? (ui_sound_is_enabled() ? "Night, sound" : "Night, muted")
                           : lm == UI_LOOK_AUTO  ? (ui_sound_is_enabled() ? "Auto, sound" : "Auto, muted")
@@ -727,6 +867,7 @@ static void update_menu(void)
                                                      : "Connecting...",
         [PAGE_BT]   = bt.connected ? "Connected" : bt.pairing ? "Pairing..." : bt.enabled ? "On" : "Off",
         [PAGE_DISPLAY] = disp_text,
+        [PAGE_TIME] = tz_txt,
         [PAGE_UPDATE] = esp_app_get_description()->version,
         [PAGE_STORAGE] = sd.state == SD_STATE_MOUNTED ? "MicroSD ready" : "No MicroSD",
         [PAGE_SYSTEM] = "Device info",
@@ -825,7 +966,8 @@ static void rebuild_display_async(void *unused)
         }
     } else if (page == PAGE_MENU) {
         show_menu();
-    } else if (page == PAGE_WIFI || page == PAGE_BT || page == PAGE_UPDATE || page == PAGE_STORAGE || page == PAGE_SYSTEM) {
+    } else if (page == PAGE_WIFI || page == PAGE_BT || page == PAGE_TIME
+               || page == PAGE_UPDATE || page == PAGE_STORAGE || page == PAGE_SYSTEM) {
         lv_obj_clean(root);
         pages[page].build();
     }
@@ -850,6 +992,8 @@ static void settings_create(lv_obj_t *parent)
             target = PAGE_BT;
         } else if (lv_strcmp(topic, "display") == 0) {
             target = PAGE_DISPLAY;
+        } else if (lv_strcmp(topic, "time") == 0) {
+            target = PAGE_TIME;
         } else if (lv_strcmp(topic, "storage") == 0) {
             target = PAGE_STORAGE;
         } else if (lv_strcmp(topic, "update") == 0) {
@@ -893,6 +1037,7 @@ static void settings_tick(void)
     update_menu();
     update_wifi();
     update_bt();
+    update_time_page();
     update_ota();
     update_system();
 }
@@ -910,6 +1055,10 @@ static void settings_event(hub_event_id_t event, int arg)
         if (page == PAGE_WIFI && sw_wifi) {
             lv_obj_set_state(sw_wifi, LV_STATE_CHECKED, wifi_svc_is_enabled());
         }
+        break;
+    case HUB_EVT_TIME_SYNCED:
+        update_menu();
+        update_time_page();
         break;
     case HUB_EVT_BT_CHANGED:
         update_menu();

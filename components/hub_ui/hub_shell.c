@@ -12,6 +12,7 @@
 #include "services/ota_svc.h"
 #include "services/sd_svc.h"
 #include "services/time_svc.h"
+#include "services/weather_svc.h"
 #include "services/wifi_svc.h"
 #include "ui/gestures.h"
 #include "ui/island.h"
@@ -143,6 +144,17 @@ static void on_tick(void)
     ui_screen_timeout_tick();
     watch_sd();
     ota_health_tick(unlock_display, lock_display);
+
+    // Refresh weather forecast every 3 hours while WiFi is up (also follows DST for auto time zone)
+    static int weather_ticks;
+    if (++weather_ticks >= 3 * 3600) {
+        weather_ticks = 0;
+        wifi_svc_status_t ws;
+        wifi_svc_get_status(&ws);
+        if (ws.state == WIFI_SVC_CONNECTED) {
+            weather_svc_refresh();
+        }
+    }
 }
 
 static void show_ota_progress(int percent)
@@ -171,10 +183,15 @@ static void show_ota_progress(int percent)
 static void on_hub_event(hub_event_id_t event, int arg)
 {
     switch (event) {
-    case HUB_EVT_WIFI_UP:
+    case HUB_EVT_WIFI_UP: {
         statusbar_set_wifi(true);
         quick_panel_refresh();
+        weather_t w;
+        if (!weather_svc_get(&w)) {
+            weather_svc_refresh();
+        }
         break;
+    }
     case HUB_EVT_WIFI_DOWN: {
         statusbar_set_wifi(false);
         quick_panel_refresh();
@@ -221,6 +238,23 @@ static void on_hub_event(hub_event_id_t event, int arg)
     case HUB_EVT_SD_CHANGED:
         quick_panel_sd_changed();
         break;
+    case HUB_EVT_WEATHER_UPDATED:
+        if (arg == 0) {
+            weather_t w;
+            if (weather_svc_get(&w) && w.has_utc_offset) {
+                time_svc_apply_auto_zone(w.utc_offset_s / 60);
+            }
+        }
+        break;
+    case HUB_EVT_TIME_SYNCED: {
+        struct tm now;
+        bool has_time = time_svc_now(&now);
+        statusbar_set_time(has_time ? &now : NULL);
+        if (has_time) {
+            ui_look_auto_tick(now.tm_hour);
+        }
+        break;
+    }
     case HUB_EVT_STORE_CHANGED:
         launcher_reload();
         break;
